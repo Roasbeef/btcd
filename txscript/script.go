@@ -563,7 +563,7 @@ func ScriptHasOpSuccess(witnessScript []byte) bool {
 	// Run through all the op codes, returning true if we find anything
 	// that is marked as a new op success.
 	for tokenizer.Next() {
-		if _, ok := successOpcodes[tokenizer.Opcode()]; ok {
+		if successOpcodes[tokenizer.Opcode()] {
 			return true
 		}
 	}
