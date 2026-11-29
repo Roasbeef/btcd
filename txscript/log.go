@@ -11,6 +11,12 @@ import (
 // log is a logger that is initialized with no output filters.  This
 // means the package will not perform any logging by default until the caller
 // requests it.
+//
+// NOTE: The script engine (NewEngine, Execute, Step, CheckErrorCondition and
+// everything they call) deliberately never logs, so that the consensus path
+// carries no logger state.  To trace execution, use NewDebugEngine with a step
+// callback, which receives the script/opcode indices and both stacks after
+// every step.
 var log btclog.Logger
 
 // The default amount of logging is none.
@@ -27,17 +33,4 @@ func DisableLog() {
 // UseLogger uses a specified Logger to output package logging info.
 func UseLogger(logger btclog.Logger) {
 	log = logger
-}
-
-// LogClosure is a closure that can be printed with %v to be used to
-// generate expensive-to-create data for a detailed log level and avoid doing
-// the work if the data isn't printed.
-type logClosure func() string
-
-func (c logClosure) String() string {
-	return c()
-}
-
-func newLogClosure(c func() string) logClosure {
-	return logClosure(c)
 }
