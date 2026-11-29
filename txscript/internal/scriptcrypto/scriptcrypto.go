@@ -33,8 +33,41 @@ import (
 	"github.com/btcsuite/btcd/btcec/v2/ecdsa"
 	"github.com/btcsuite/btcd/btcec/v2/schnorr"
 	"github.com/btcsuite/btcd/chainhash/v2"
+	secpschnorr "github.com/decred/dcrd/dcrec/secp256k1/v4/schnorr"
 	"golang.org/x/crypto/ripemd160"
 )
+
+// groupOrder is n, the order of the secp256k1 group, as 32 big-endian bytes.
+var groupOrder = [32]byte{
+	0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff,
+	0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xfe,
+	0xba, 0xae, 0xdc, 0xe6, 0xaf, 0x48, 0xa0, 0x3b,
+	0xbf, 0xd2, 0x5e, 0x8c, 0xd0, 0x36, 0x41, 0x41,
+}
+
+// ScalarBelowOrder reports whether b, a 32-byte big-endian integer, is
+// strictly less than the secp256k1 group order n.  It returns false for any
+// length other than 32.  This is the range check BIP 340 applies to a
+// signature's s and BIP 341 applies to the TapTweak hash t.
+func ScalarBelowOrder(b []byte) bool {
+	if len(b) != len(groupOrder) {
+		return false
+	}
+	for i := range groupOrder {
+		if b[i] != groupOrder[i] {
+			return b[i] < groupOrder[i]
+		}
+	}
+	return false
+}
+
+// errSchnorrSTooBig is the error btcec/v2 (v2.5.1 and later)
+// schnorr.ParseSignature returns for s >= n.  It is constructed here as well so
+// the rejection does not depend on which btcec version is linked.
+var errSchnorrSTooBig = secpschnorr.Error{
+	Err:         secpschnorr.ErrSigSTooBig,
+	Description: "invalid signature: s >= group order",
+}
 
 // Sha256 returns SHA-256(data) (FIPS 180-4).  Any length, including empty.
 func Sha256(data []byte) [32]byte {
@@ -185,28 +218,35 @@ func SchnorrPubKeyParse(pubKey []byte) error {
 	return err
 }
 
-// SchnorrSignatureParse checks a 64-byte BIP 340 signature encoding and returns
-// the exact error btcec/v2/schnorr.ParseSignature reports otherwise.  It
-// returns nil exactly when len(sig) == 64 and int(sig[0:32]) < p.
-//
-// DEVIATION from BIP 340: s = int(sig[32:64]) is NOT required to be below n;
-// the parser reduces it modulo n (btcec/v2 v2.5.0 behaviour, which btcd's
-// consensus engine has always had).
+// SchnorrSignatureParse checks a 64-byte BIP 340 signature encoding.  It
+// returns nil exactly when len(sig) == 64, int(sig[0:32]) < p and
+// int(sig[32:64]) < n; as in BIP 340, a signature with s >= n is rejected.
+// Otherwise it returns the error btcec/v2/schnorr.ParseSignature reports for
+// the first failed condition, in that order (wrong length, then r >= p, then
+// s >= n with kind secp256k1/v4/schnorr.ErrSigSTooBig).  The s range check is
+// made here explicitly, independently of the linked btcec version.
 func SchnorrSignatureParse(sig []byte) error {
-	_, err := schnorr.ParseSignature(sig)
-	return err
+	if _, err := schnorr.ParseSignature(sig); err != nil {
+		return err
+	}
+	if !ScalarBelowOrder(sig[32:64]) {
+		return errSchnorrSTooBig
+	}
+	return nil
 }
 
 // SchnorrVerify reports whether sig is a valid BIP 340 signature of the
 // message hash under the x-only public key pubKey.  It returns true exactly
 // when SchnorrPubKeyParse(pubKey) == nil, SchnorrSignatureParse(sig) == nil,
 // len(hash) == 32 and, with P = lift_x(int(pubKey)), r = int(sig[0:32]),
-// s = int(sig[32:64]) mod n (see the deviation noted on SchnorrSignatureParse)
-// and e = int(TaggedHash("BIP0340/challenge", sig[0:32] || pubKey || hash))
+// s = int(sig[32:64]) (which is < n) and e = int(TaggedHash("BIP0340/challenge", sig[0:32] || pubKey || hash))
 // mod n, the point R = s*G - e*P is not infinity, has even y, and R.x == r.
 func SchnorrVerify(pubKey, sig, hash []byte) bool {
 	key, err := schnorr.ParsePubKey(pubKey)
 	if err != nil {
+		return false
+	}
+	if SchnorrSignatureParse(sig) != nil {
 		return false
 	}
 	signature, err := schnorr.ParseSignature(sig)
