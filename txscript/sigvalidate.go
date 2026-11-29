@@ -14,15 +14,76 @@ import (
 	"github.com/btcsuite/btcd/wire/v2"
 )
 
-// signatureVerifier is an abstract interface that allows the op code execution
-// to abstract over the _type_ of signature validation being executed. At this
-// point in Bitcoin's history, there're four possible sig validation contexts:
-// pre-segwit, segwit v0, segwit v1 (taproot key spend validation), and the
-// base tapscript verification.
-type signatureVerifier interface {
-	// Verify returns whether or not the signature verifier context deems the
-	// signature to be valid for the given context.
-	Verify() verifyResult
+// sigVerifierKind identifies which of the signature validation contexts a
+// sigVerifier performs.  At this point in Bitcoin's history, there're four
+// possible sig validation contexts: pre-segwit, segwit v0, segwit v1 (taproot
+// key spend validation, see taprootSigVerifier), and the base tapscript
+// verification.  Tapscript additionally treats public keys of unknown type as
+// always valid.
+type sigVerifierKind uint8
+
+const (
+	// sigVerifierNone is the zero value.  It is never selected for a
+	// signature check that is reached; verifying with it panics.
+	sigVerifierNone sigVerifierKind = iota
+
+	// sigVerifierBase verifies an ECDSA signature against the legacy
+	// (pre-segwit) sighash, after removing the signature from the script
+	// code.
+	sigVerifierBase
+
+	// sigVerifierSegwitV0 verifies an ECDSA signature against the BIP 143
+	// (segwit v0) sighash.
+	sigVerifierSegwitV0
+
+	// sigVerifierTapscript verifies a BIP 340 signature against the BIP 342
+	// (tapscript) sighash for a 32-byte public key.
+	sigVerifierTapscript
+
+	// sigVerifierTapscriptUnknownKey is the BIP 342 rule for public keys
+	// that are neither empty nor 32 bytes: the check succeeds.
+	sigVerifierTapscriptUnknownKey
+)
+
+// sigVerifier is the concrete signature verifier used by the checksig
+// opcodes.  kind selects the validation context; only the fields that context
+// uses are populated:
+//
+//   - sigVerifierBase, sigVerifierSegwitV0: base
+//   - sigVerifierTapscript: taproot and vm
+//   - sigVerifierTapscriptUnknownKey: none
+type sigVerifier struct {
+	kind sigVerifierKind
+
+	base baseSigVerifier
+
+	taproot taprootSigVerifier
+
+	vm *Engine
+}
+
+// Verify returns whether or not the signature verifier context deems the
+// signature to be valid for the given context.
+func (v *sigVerifier) Verify() verifyResult {
+	switch v.kind {
+	case sigVerifierBase:
+		return v.base.Verify()
+
+	case sigVerifierSegwitV0:
+		return v.base.verifySegwitV0()
+
+	case sigVerifierTapscript:
+		return v.verifyTapscript()
+
+	case sigVerifierTapscriptUnknownKey:
+		// An unknown public key version is treated as valid.
+		return verifyResult{
+			sigValid: true,
+		}
+
+	default:
+		panic("txscript: signature check with no verifier selected")
+	}
 }
 
 type verifyResult struct {
@@ -103,23 +164,23 @@ func parseBaseSigAndPubkey(pkBytes, fullSigBytes []byte,
 	return pubKey, signature, hashType, nil
 }
 
-// newBaseSigVerifier returns a new instance of the base signature verifier. An
-// error is returned if the signature, sighash, or public key aren't correctly
-// encoded.
-func newBaseSigVerifier(pkBytes, fullSigBytes []byte,
-	vm *Engine) (*baseSigVerifier, error) {
+// parseBaseSigVerifier parses the signature and public key for an ECDSA
+// check and captures the context needed to verify it.  An error is returned if
+// the signature, sighash, or public key aren't correctly encoded.
+func parseBaseSigVerifier(pkBytes, fullSigBytes []byte,
+	vm *Engine) (baseSigVerifier, error) {
 
 	pubKey, sig, hashType, err := parseBaseSigAndPubkey(
 		pkBytes, fullSigBytes, vm,
 	)
 	if err != nil {
-		return nil, err
+		return baseSigVerifier{}, err
 	}
 
 	// Get script starting from the most recent OP_CODESEPARATOR.
 	subScript := vm.subScript()
 
-	return &baseSigVerifier{
+	return baseSigVerifier{
 		vm:           vm,
 		pubKey:       pubKey,
 		pkBytes:      pkBytes,
@@ -129,6 +190,20 @@ func newBaseSigVerifier(pkBytes, fullSigBytes []byte,
 		hashType:     hashType,
 		fullSigBytes: fullSigBytes,
 	}, nil
+}
+
+// newBaseSigVerifier returns a new instance of the base signature verifier. An
+// error is returned if the signature, sighash, or public key aren't correctly
+// encoded.
+func newBaseSigVerifier(pkBytes, fullSigBytes []byte,
+	vm *Engine) (sigVerifier, error) {
+
+	base, err := parseBaseSigVerifier(pkBytes, fullSigBytes, vm)
+	if err != nil {
+		return sigVerifier{}, err
+	}
+
+	return sigVerifier{kind: sigVerifierBase, base: base}, nil
 }
 
 // verifySig attempts to verify the signature given the computed sighash. A nil
@@ -152,9 +227,7 @@ func (b *baseSigVerifier) verifySig(sigHash []byte) bool {
 }
 
 // Verify returns whether or not the signature verifier context deems the
-// signature to be valid for the given context.
-//
-// NOTE: This is part of the baseSigVerifier interface.
+// signature to be valid for the given context, using the legacy sighash.
 func (b *baseSigVerifier) Verify() verifyResult {
 	// Remove the signature since there is no way for a signature
 	// to sign itself. The opcode already applied script-code policy
@@ -170,36 +243,23 @@ func (b *baseSigVerifier) Verify() verifyResult {
 	}
 }
 
-// A compile-time assertion to ensure baseSigVerifier implements the
-// signatureVerifier interface.
-var _ signatureVerifier = (*baseSigVerifier)(nil)
-
-// baseSegwitSigVerifier implements signature verification for segwit v0. The
-// only difference between this and the baseSigVerifier is how the sighash is
-// computed.
-type baseSegwitSigVerifier struct {
-	*baseSigVerifier
-}
-
 // newBaseSegwitSigVerifier returns a new instance of the base segwit verifier.
+// The only difference between this and the base verifier is how the sighash is
+// computed.
 func newBaseSegwitSigVerifier(pkBytes, fullSigBytes []byte,
-	vm *Engine) (*baseSegwitSigVerifier, error) {
+	vm *Engine) (sigVerifier, error) {
 
-	sigVerifier, err := newBaseSigVerifier(pkBytes, fullSigBytes, vm)
+	base, err := parseBaseSigVerifier(pkBytes, fullSigBytes, vm)
 	if err != nil {
-		return nil, err
+		return sigVerifier{}, err
 	}
 
-	return &baseSegwitSigVerifier{
-		baseSigVerifier: sigVerifier,
-	}, nil
+	return sigVerifier{kind: sigVerifierSegwitV0, base: base}, nil
 }
 
-// Verify returns true if the signature verifier context deems the signature to
-// be valid for the given context.
-//
-// NOTE: This is part of the baseSigVerifier interface.
-func (s *baseSegwitSigVerifier) Verify() verifyResult {
+// verifySegwitV0 returns true if the signature verifier context deems the
+// signature to be valid for the given context, using the BIP 143 sighash.
+func (s *baseSigVerifier) verifySegwitV0() verifyResult {
 	var sigHashes *TxSigHashes
 	if s.vm.hashCache != nil {
 		sigHashes = s.vm.hashCache
@@ -222,10 +282,6 @@ func (s *baseSegwitSigVerifier) Verify() verifyResult {
 		sigValid: s.verifySig(sigHash),
 	}
 }
-
-// A compile-time assertion to ensure baseSegwitSigVerifier implements the
-// signatureVerifier interface.
-var _ signatureVerifier = (*baseSegwitSigVerifier)(nil)
 
 // taprootSigVerifier verifies signatures according to the segwit v1 rules,
 // which are described in BIP 341.
@@ -366,9 +422,8 @@ func (t *taprootSigVerifier) verifySig(sigHash []byte) bool {
 }
 
 // Verify returns whether or not the signature verifier context deems the
-// signature to be valid for the given context.
-//
-// NOTE: This is part of the baseSigVerifier interface.
+// signature to be valid for the given context, using the BIP 341 key spend
+// sighash.
 func (t *taprootSigVerifier) Verify() verifyResult {
 	var opts []TaprootSigHashOption
 	if t.annex != nil {
@@ -389,18 +444,6 @@ func (t *taprootSigVerifier) Verify() verifyResult {
 	return verifyResult{
 		sigValid: t.verifySig(sigHash),
 	}
-}
-
-// A compile-time assertion to ensure taprootSigVerifier implements the
-// signatureVerifier interface.
-var _ signatureVerifier = (*taprootSigVerifier)(nil)
-
-// baseTapscriptSigVerifier verifies a signature for an input spending a
-// tapscript leaf from the previous output.
-type baseTapscriptSigVerifier struct {
-	*taprootSigVerifier
-
-	vm *Engine
 }
 
 // checkTapscriptPubKeyEncoding applies the tapscript key-type rules before an
@@ -426,7 +469,7 @@ func (vm *Engine) checkTapscriptPubKeyEncoding(pkBytes []byte) error {
 // signatures. For 32-byte keys, malformed keys or signatures return an error.
 // Other permitted key types verify successfully without parsing.
 func newBaseTapscriptSigVerifier(pkBytes, rawSig []byte,
-	vm *Engine) (*baseTapscriptSigVerifier, error) {
+	vm *Engine) (sigVerifier, error) {
 
 	switch len(pkBytes) {
 	// If the public key is 32 byte as we expect, then we'll parse things
@@ -437,44 +480,36 @@ func newBaseTapscriptSigVerifier(pkBytes, rawSig []byte,
 			vm.sigCache, vm.hashCache, vm.taprootCtx.annex,
 		)
 		if err != nil {
-			return nil, err
+			return sigVerifier{}, err
 		}
 
-		return &baseTapscriptSigVerifier{
-			taprootSigVerifier: baseTaprootVerifier,
-			vm:                 vm,
+		return sigVerifier{
+			kind:    sigVerifierTapscript,
+			taproot: *baseTaprootVerifier,
+			vm:      vm,
 		}, nil
 
 	// Otherwise, we consider this to be an unknown public key, which means
 	// that we'll just assume the sig to be valid. Callers already checked
 	// the key-type policy before handling empty signatures.
 	default:
-		return &baseTapscriptSigVerifier{
-			taprootSigVerifier: &taprootSigVerifier{},
-		}, nil
+		return sigVerifier{kind: sigVerifierTapscriptUnknownKey}, nil
 	}
 }
 
-// Verify returns whether or not the signature verifier context deems the
-// signature to be valid for the given context.
-//
-// NOTE: This is part of the baseSigVerifier interface.
-func (b *baseTapscriptSigVerifier) Verify() verifyResult {
-	// A nil parsed key represents an unknown key type already checked by
-	// the caller. Such keys succeed without parsing the signature.
-	if b.pubKey == nil {
-		return verifyResult{
-			sigValid: true,
-		}
-	}
+// verifyTapscript returns whether or not the signature verifier context deems
+// the signature to be valid for the given context, using the BIP 342 tapscript
+// sighash.
+func (v *sigVerifier) verifyTapscript() verifyResult {
+	b := &v.taproot
 
 	var opts []TaprootSigHashOption
 	opts = append(opts, WithBaseTapscriptVersion(
-		b.vm.taprootCtx.codeSepPos, b.vm.taprootCtx.tapLeafHash[:],
+		v.vm.taprootCtx.codeSepPos, v.vm.taprootCtx.tapLeafHash[:],
 	))
 
-	if b.vm.taprootCtx.annex != nil {
-		opts = append(opts, WithAnnex(b.vm.taprootCtx.annex))
+	if v.vm.taprootCtx.annex != nil {
+		opts = append(opts, WithAnnex(v.vm.taprootCtx.annex))
 	}
 
 	// Otherwise, we'll compute the sighash using the tapscript message
@@ -492,7 +527,3 @@ func (b *baseTapscriptSigVerifier) Verify() verifyResult {
 		sigValid: b.verifySig(sigHash),
 	}
 }
-
-// A compile-time assertion to ensure baseTapscriptSigVerifier implements the
-// signatureVerifier interface.
-var _ signatureVerifier = (*baseTapscriptSigVerifier)(nil)
