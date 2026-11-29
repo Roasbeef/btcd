@@ -585,3 +585,67 @@ func TestSchnorrRejectsHighS(t *testing.T) {
 		}
 	}
 }
+
+// TestTaprootTweakRange checks BIP 341's "if t >= n: fail" on raw tweak
+// values: n-1 and other in-range values compute an output key (equal to
+// P + t*G computed directly), n, n+1 and 2^256-1 are rejected, and
+// TapTweakHash is the tagged hash of internalKey || merkleRoot.
+func TestTaprootTweakRange(t *testing.T) {
+	one := big.NewInt(1)
+	max := new(big.Int).Sub(new(big.Int).Lsh(one, 256), one)
+	enc := func(v *big.Int) (b [32]byte) {
+		v.FillBytes(b[:])
+		return b
+	}
+
+	rng := rand.New(rand.NewSource(16))
+	for i := 0; i < 50; i++ {
+		priv, _ := btcec.NewPrivateKey()
+		x := schnorr.SerializePubKey(priv.PubKey())
+
+		for _, v := range []*big.Int{new(big.Int).Set(curveN),
+			new(big.Int).Add(curveN, one), max} {
+
+			_, _, err := taprootOutputKeyFromTweak(x, enc(v))
+			if err != ErrTapTweakOutOfRange {
+				t.Fatalf("tweak %x: err %v", enc(v), err)
+			}
+		}
+
+		tweaks := []*big.Int{new(big.Int).Sub(curveN, one), big.NewInt(1),
+			new(big.Int).Rand(rng, curveN)}
+		for _, v := range tweaks {
+			got, odd, err := taprootOutputKeyFromTweak(x, enc(v))
+			if err != nil {
+				t.Fatalf("tweak %x rejected: %v", enc(v), err)
+			}
+			// Q = P + t*G with P the even-y lift of x.
+			p, _ := schnorr.ParsePubKey(x)
+			var tk btcec.ModNScalar
+			tb := enc(v)
+			tk.SetBytes(&tb)
+			var pj, tg, q btcec.JacobianPoint
+			p.AsJacobian(&pj)
+			btcec.ScalarBaseMultNonConst(&tk, &tg)
+			btcec.AddNonConst(&pj, &tg, &q)
+			q.ToAffine()
+			want := btcec.NewPublicKey(&q.X, &q.Y)
+			if !bytes.Equal(got[:], schnorr.SerializePubKey(want)) ||
+				odd != (want.SerializeCompressed()[0] == 0x03) {
+
+				t.Fatalf("tweak %x: wrong output key", enc(v))
+			}
+		}
+
+		root := make([]byte, 32)
+		rng.Read(root)
+		h := TapTweakHash(x, root)
+		if h != *chainhash.TaggedHash(chainhash.TagTapTweak, x, root) {
+			t.Fatalf("TapTweakHash mismatch")
+		}
+		// Real tweaks are (overwhelmingly) in range and accepted.
+		if _, _, err := TaprootOutputKey(x, root); err != nil {
+			t.Fatalf("TaprootOutputKey: %v", err)
+		}
+	}
+}
