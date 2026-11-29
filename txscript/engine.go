@@ -1158,20 +1158,44 @@ func (vm *Engine) Execute() (err error) {
 		return nil
 	}
 
-	// If the stepCallback is set, we start by making a call back with the
-	// initial engine state.
-	var stepInfo *StepInfo
+	// A step callback is only ever installed by NewDebugEngine; the
+	// consensus path is execute, which never looks at it.
 	if vm.stepCallback != nil {
-		stepInfo = &StepInfo{
-			ScriptIndex: vm.scriptIdx,
-			OpcodeIndex: vm.opcodeIdx,
-			Stack:       copyStack(vm.dstack.stk),
-			AltStack:    copyStack(vm.astack.stk),
-		}
-		err := vm.stepCallback(stepInfo)
+		return vm.executeDebug()
+	}
+
+	return vm.execute()
+}
+
+// execute runs Step until the scripts are done or an error occurs and then
+// checks the final state.  This is the consensus verification loop.
+func (vm *Engine) execute() error {
+	done := false
+	for !done {
+		var err error
+		done, err = vm.Step()
 		if err != nil {
 			return err
 		}
+	}
+
+	return vm.CheckErrorCondition(true)
+}
+
+// executeDebug is execute with the debugging step callback invoked with the
+// initial engine state and after every step.  The callback can abort
+// execution by returning an error but cannot otherwise affect it.
+func (vm *Engine) executeDebug() error {
+	// We start by making a call back with the initial engine state.
+	stepInfo := &StepInfo{
+		ScriptIndex: vm.scriptIdx,
+		OpcodeIndex: vm.opcodeIdx,
+		Stack:       copyStack(vm.dstack.stk),
+		AltStack:    copyStack(vm.astack.stk),
+	}
+	err := vm.stepCallback(stepInfo)
+	if err != nil {
+		return err
 	}
 
 	done := false
@@ -1181,29 +1205,26 @@ func (vm *Engine) Execute() (err error) {
 			return err
 		}
 
-		if vm.stepCallback != nil {
-			scriptIdx := vm.scriptIdx
-			opcodeIdx := vm.opcodeIdx
+		scriptIdx := vm.scriptIdx
+		opcodeIdx := vm.opcodeIdx
 
-			// In case the execution has completed, we keep the
-			// current script index while increasing the opcode
-			// index. This is to indicate that no new script is
-			// being executed.
-			if done {
-				scriptIdx = stepInfo.ScriptIndex
-				opcodeIdx = stepInfo.OpcodeIndex + 1
-			}
+		// In case the execution has completed, we keep the current
+		// script index while increasing the opcode index. This is to
+		// indicate that no new script is being executed.
+		if done {
+			scriptIdx = stepInfo.ScriptIndex
+			opcodeIdx = stepInfo.OpcodeIndex + 1
+		}
 
-			stepInfo = &StepInfo{
-				ScriptIndex: scriptIdx,
-				OpcodeIndex: opcodeIdx,
-				Stack:       copyStack(vm.dstack.stk),
-				AltStack:    copyStack(vm.astack.stk),
-			}
-			err := vm.stepCallback(stepInfo)
-			if err != nil {
-				return err
-			}
+		stepInfo = &StepInfo{
+			ScriptIndex: scriptIdx,
+			OpcodeIndex: opcodeIdx,
+			Stack:       copyStack(vm.dstack.stk),
+			AltStack:    copyStack(vm.astack.stk),
+		}
+		err := vm.stepCallback(stepInfo)
+		if err != nil {
+			return err
 		}
 	}
 

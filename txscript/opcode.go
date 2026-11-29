@@ -2012,19 +2012,22 @@ func opcodeCheckSig(op *opcode, data []byte, vm *Engine) error {
 		return nil
 	}
 
-	var sigVerifier signatureVerifier
+	// The zero verifier (sigVerifierNone) is only left in place by the
+	// unreachable default case below; verifying with it panics, as calling
+	// the former nil signatureVerifier interface did.
+	var verifier sigVerifier
 	switch {
 	// If no witness program is active, then we're verifying under the
 	// base consensus rules.
 	case vm.witnessProgram == nil:
-		sigVerifier, err = newBaseSigVerifier(
+		verifier, err = newBaseSigVerifier(
 			pkBytes, fullSigBytes, vm,
 		)
 
 	// If the base segwit version is active, then we'll create the verifier
 	// that factors in those new consensus rules.
 	case vm.isWitnessVersionActive(BaseSegwitWitnessVersion):
-		sigVerifier, err = newBaseSegwitSigVerifier(
+		verifier, err = newBaseSegwitSigVerifier(
 			pkBytes, fullSigBytes, vm,
 		)
 
@@ -2054,7 +2057,7 @@ func opcodeCheckSig(op *opcode, data []byte, vm *Engine) error {
 
 		// The key type is already checked, so constructor errors mean
 		// a malformed key or signature and fail script execution.
-		sigVerifier, err = newBaseTapscriptSigVerifier(
+		verifier, err = newBaseTapscriptSigVerifier(
 			pkBytes, fullSigBytes, vm,
 		)
 		if err != nil {
@@ -2081,7 +2084,7 @@ func opcodeCheckSig(op *opcode, data []byte, vm *Engine) error {
 			return err
 		}
 	}
-	valid := err == nil && sigVerifier.Verify().sigValid
+	valid := err == nil && verifier.Verify().sigValid
 
 	switch {
 	// For tapscript, and prior execution with null fail active, if the
@@ -2168,14 +2171,14 @@ func opcodeCheckSigAdd(op *opcode, data []byte, vm *Engine) error {
 	//
 	// The key type is already checked, so constructor errors mean a
 	// malformed key or signature and fail script execution.
-	sigVerifier, err := newBaseTapscriptSigVerifier(
+	verifier, err := newBaseTapscriptSigVerifier(
 		pubKeyBytes, sigBytes, vm,
 	)
 	if err != nil {
 		return err
 	}
 
-	result := sigVerifier.Verify()
+	result := verifier.Verify()
 
 	// If the signature is invalid, this we fail execution, as it should
 	// have been an empty signature.
