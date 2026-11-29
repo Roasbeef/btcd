@@ -15,9 +15,10 @@
 // github.com/decred/dcrd/dcrec/secp256k1/v4).  Their doc comments are the
 // trusted specifications a verification of the engine relies on; each one
 // states its inputs, the lengths it accepts and its exact accept/reject
-// conditions, including the places where the wrapped library deviates from
-// the relevant BIP.  Changing the behaviour of any function here is a
-// consensus change.
+// conditions.  Where the wrapped library is laxer than the relevant BIP
+// (Schnorr s >= n, TapTweak t >= n), the check is made here explicitly, so the
+// contracts follow BIP 340/341.  Changing the behaviour of any function here
+// is a consensus change.
 //
 // Notation: int(b) is the unsigned big-endian integer encoded by b; p is the
 // secp256k1 field prime 2^256 - 2^32 - 977; n is the secp256k1 group order
@@ -28,6 +29,7 @@ package scriptcrypto
 import (
 	"crypto/sha1"
 	"crypto/sha256"
+	"errors"
 
 	"github.com/btcsuite/btcd/btcec/v2"
 	"github.com/btcsuite/btcd/btcec/v2/ecdsa"
@@ -256,22 +258,51 @@ func SchnorrVerify(pubKey, sig, hash []byte) bool {
 	return signature.Verify(hash, key)
 }
 
+// ErrTapTweakOutOfRange is returned by TaprootOutputKey when the TapTweak
+// hash, read as a 256-bit big-endian integer, is not below the group order n.
+// BIP 341: "If t >= order of secp256k1, fail."
+var ErrTapTweakOutOfRange = errors.New("taproot tweak is not below the " +
+	"secp256k1 group order")
+
+// TapTweakHash returns TaggedHash("TapTweak", internalKey || merkleRoot).
+func TapTweakHash(internalKey, merkleRoot []byte) [32]byte {
+	msg := make([]byte, 0, len(internalKey)+len(merkleRoot))
+	msg = append(msg, internalKey...)
+	msg = append(msg, merkleRoot...)
+	return TaggedHash(chainhash.TagTapTweak, msg)
+}
+
 // TaprootOutputKey computes the BIP 341 taproot output key for an x-only
 // internal key and a script tree root (merkleRoot may have any length; the
 // engine passes the 32-byte root, or an empty slice for no script tree).
 //
 // If SchnorrPubKeyParse(internalKey) != nil it returns that error and zero
 // values.  Otherwise, with P = lift_x(int(internalKey)) and
-// t = int(TaggedHash("TapTweak", internalKey || merkleRoot)) mod n, it computes
-// Q = P + t*G and returns Q's x coordinate as 32 big-endian bytes and whether
-// Q's y coordinate is odd.
-//
-// DEVIATION from BIP 341: a tweak hash >= n is reduced modulo n rather than
-// rejected (btcd's long-standing behaviour).  If Q is the point at infinity
-// the result is x = 32 zero bytes with yIsOdd = false (no valid output key
-// matches it).
+// h = TapTweakHash(internalKey, merkleRoot): if int(h) >= n it returns
+// ErrTapTweakOutOfRange (BIP 341: fail); otherwise, with t = int(h), it
+// computes Q = P + t*G and returns Q's x coordinate as 32 big-endian bytes and
+// whether Q's y coordinate is odd.  If Q is the point at infinity the result
+// is x = 32 zero bytes with yIsOdd = false (no valid output key matches it).
 func TaprootOutputKey(internalKey, merkleRoot []byte) (
 	outputKey [32]byte, yIsOdd bool, err error) {
+
+	if _, err := schnorr.ParsePubKey(internalKey); err != nil {
+		return outputKey, false, err
+	}
+	return taprootOutputKeyFromTweak(
+		internalKey, TapTweakHash(internalKey, merkleRoot),
+	)
+}
+
+// taprootOutputKeyFromTweak is TaprootOutputKey for a given tweak hash; the
+// range check on the tweak is made here, so it can be tested on raw 32-byte
+// values.  internalKey must satisfy SchnorrPubKeyParse.
+func taprootOutputKeyFromTweak(internalKey []byte, tapTweakHash [32]byte) (
+	outputKey [32]byte, yIsOdd bool, err error) {
+
+	if !ScalarBelowOrder(tapTweakHash[:]) {
+		return outputKey, false, ErrTapTweakOutOfRange
+	}
 
 	key, err := schnorr.ParsePubKey(internalKey)
 	if err != nil {
@@ -279,14 +310,9 @@ func TaprootOutputKey(internalKey, merkleRoot []byte) (
 	}
 
 	// This is the computation of txscript.ComputeTaprootOutputKey, on the
-	// already x-only internal key.
-	tweakMsg := make([]byte, 0, len(internalKey)+len(merkleRoot))
-	tweakMsg = append(tweakMsg, schnorr.SerializePubKey(key)...)
-	tweakMsg = append(tweakMsg, merkleRoot...)
-	tapTweakHash := chainhash.TaggedHash(chainhash.TagTapTweak, tweakMsg)
-
+	// already x-only internal key, for a tweak known to be below n.
 	var tweakScalar btcec.ModNScalar
-	tweakScalar.SetBytes((*[32]byte)(tapTweakHash))
+	tweakScalar.SetBytes(&tapTweakHash)
 
 	var internalPoint btcec.JacobianPoint
 	key.AsJacobian(&internalPoint)

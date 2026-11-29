@@ -239,6 +239,12 @@ func verifyTaprootLeafCommitmentFields(controlBlock *controlBlockFields,
 	expectedWitnessProgram, derivedYIsOdd, err := scriptcrypto.TaprootOutputKey(
 		controlBlock.internalKey, rootHash,
 	)
+	if err == scriptcrypto.ErrTapTweakOutOfRange {
+		// BIP 341: a tweak that is not below the group order fails the
+		// commitment check.
+		return scriptError(ErrTaprootMerkleProofInvalid,
+			"taproot tweak is not below the group order")
+	}
 	if err != nil {
 		return err
 	}
