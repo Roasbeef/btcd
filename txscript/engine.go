@@ -559,7 +559,7 @@ func (vm *Engine) executeOpcode(op *opcode, data []byte) error {
 		}
 	}
 
-	return op.opfunc(op, data, vm)
+	return vm.dispatchOpcode(op, data)
 }
 
 // checkValidPC returns an error if the current script position is not valid for
