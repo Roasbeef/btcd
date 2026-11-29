@@ -245,6 +245,12 @@ func verifyTaprootLeafCommitmentFields(controlBlock *controlBlockFields,
 		return scriptError(ErrTaprootMerkleProofInvalid,
 			"taproot tweak is not below the group order")
 	}
+	if err == scriptcrypto.ErrTapTweakInfinity {
+		// BIP 341: a tweaked key at infinity fails the commitment
+		// check.
+		return scriptError(ErrTaprootMerkleProofInvalid,
+			"taproot tweaked key is the point at infinity")
+	}
 	if err != nil {
 		return err
 	}
