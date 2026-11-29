@@ -126,6 +126,24 @@ const (
 	// MaxScriptSize is the maximum allowed length of a raw script.
 	MaxScriptSize = 10000
 
+	// maxStepStackGrowth is the most any single opcode grows the data
+	// stack before the combined stack size is checked (OP_3DUP pushes
+	// three items).
+	maxStepStackGrowth = 3
+
+	// dataStackCapacity and altStackCapacity are the capacities the
+	// engine preallocates for the data and alt stacks.  Each Step starts
+	// with a combined depth of at most MaxStackSize (Step rejects anything
+	// larger after every opcode), the alt stack only grows by moving an
+	// item off the data stack, and no opcode grows the data stack by more
+	// than maxStepStackGrowth, so opcode pushes never reallocate.  (Only
+	// installing an oversized witness stack can exceed the capacity, and
+	// such a spend is rejected by the size checks before it can succeed.)
+	// The capacities are not limits: MaxStackSize is enforced only by the
+	// combined size check in Step and the tapscript initial stack check.
+	dataStackCapacity = MaxStackSize + maxStepStackGrowth
+	altStackCapacity  = MaxStackSize
+
 	// payToWitnessPubKeyHashDataSize is the size of the witness program's
 	// data push for a pay-to-witness-pub-key-hash output.
 	payToWitnessPubKeyHashDataSize = 20
@@ -1686,6 +1704,10 @@ func NewEngine(scriptPubKey []byte, tx *wire.MsgTx, txIdx int, flags ScriptFlags
 		vm.dstack.verifyMinimalData = true
 		vm.astack.verifyMinimalData = true
 	}
+
+	// Preallocate both stacks so pushes during execution never reallocate.
+	vm.dstack.stk = make([][]byte, 0, dataStackCapacity)
+	vm.astack.stk = make([][]byte, 0, altStackCapacity)
 
 	// Check to see if we should execute in witness verification mode
 	// according to the set flags. We check both the pkScript, and sigScript
