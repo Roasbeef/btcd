@@ -75,10 +75,10 @@ func (s *SigCache) Exists(sigHash chainhash.Hash, sig []byte, pubKey []byte) boo
 // (cacheSig determines the verified signature, see sigCheck), and eviction
 // only removes entries.  A hit therefore implies an earlier successful check
 // of the same bytes.  Schnorr and ECDSA entries cannot meet
-// (x-only keys are 32 bytes, ECDSA keys that parse are 33 or 65), and for
-// ECDSA the engine only makes the check after the signature parsed under the
-// active (BER or DER) parser; both parsers produce the same (r, s) whenever
-// both accept, so the earlier success implies verifySigCheck(c).  This
+// (x-only keys are 32 bytes, ECDSA keys that parse are 33 or 65), and
+// verifySigCheck is a deterministic function of the bytes (ECDSA uses one
+// parser whatever the flags), so the earlier success implies
+// verifySigCheck(c).  This
 // relies on entries only coming from here: an entry inserted through the
 // exported Add for a signature that does not verify would be trusted.
 func (s *SigCache) checkSignature(c *sigCheck) bool {

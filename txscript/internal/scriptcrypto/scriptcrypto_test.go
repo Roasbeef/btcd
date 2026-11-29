@@ -206,32 +206,40 @@ func randomECDSASig(rng *rand.Rand) []byte {
 	return sig
 }
 
-// TestECDSASignatureParseSpec checks both parse predicates against the
-// independent rendering of their documented accept conditions, and against
-// the btcec parsers.
-func TestECDSASignatureParseSpec(t *testing.T) {
+// oldParseBER is the pre-BIP66 parser the spend path used before the lax
+// port: btcec/v2/ecdsa.ParseSignature.  It returns (r, s) as 32-byte values.
+func oldParseBER(sig []byte) (r, s [32]byte, ok bool) {
+	p, err := ecdsa.ParseSignature(sig)
+	if err != nil {
+		return r, s, false
+	}
+	pr, ps := p.R(), p.S()
+	return pr.Bytes(), ps.Bytes(), true
+}
+
+// TestECDSAOldBERStillAccepted checks that every signature the former BER
+// path accepted (btcec's lax parser, whose documented conditions are
+// specECDSASig) is still accepted, with the same (r, s), by the lax port.
+func TestECDSAOldBERStillAccepted(t *testing.T) {
 	rng := rand.New(rand.NewSource(2))
+	accepted := 0
 	for i := 0; i < 300000; i++ {
 		sig := randomECDSASig(rng)
-		for _, der := range []bool{false, true} {
-			var got bool
-			var err error
-			if der {
-				got = ECDSASignatureParsesDER(sig)
-				_, err = ecdsa.ParseDERSignature(sig)
-			} else {
-				got = ECDSASignatureParsesBER(sig)
-				_, err = ecdsa.ParseSignature(sig)
-			}
-			if got != (err == nil) {
-				t.Fatalf("der=%v %x: wrapper %v, btcec err %v",
-					der, sig, got, err)
-			}
-			if spec := specECDSASig(sig, der); got != spec {
-				t.Fatalf("der=%v %x: got %v, documented spec "+
-					"says %v", der, sig, got, spec)
-			}
+		r, s, ok := oldParseBER(sig)
+		if ok != specECDSASig(sig, false) {
+			t.Fatalf("%x: old parser %v disagrees with its spec", sig, ok)
 		}
+		if !ok {
+			continue
+		}
+		accepted++
+		p := parseDERLax(sig)
+		if !p.parsed || p.r != r || p.s != s || !ECDSASignatureParses(sig) {
+			t.Fatalf("%x: old BER (%x, %x), lax %+v", sig, r, s, p)
+		}
+	}
+	if accepted < 10000 {
+		t.Fatalf("only %d old-accepted signatures exercised", accepted)
 	}
 }
 
@@ -322,8 +330,9 @@ func TestECDSAPubKeyParseSpec(t *testing.T) {
 	}
 }
 
-// TestECDSAVerify checks ECDSAVerifyBER/DER against btcec on valid, high-S,
-// corrupted and wrong-key signatures.
+// TestECDSAVerify checks ECDSAVerify against the former BER path (btcec
+// parse + verify) on valid, high-S, corrupted and wrong-key signatures, and
+// that lax-only re-encodings and the high-S twin of a valid signature verify.
 func TestECDSAVerify(t *testing.T) {
 	rng := rand.New(rand.NewSource(4))
 	for i := 0; i < 3000; i++ {
@@ -338,16 +347,17 @@ func TestECDSAVerify(t *testing.T) {
 			pk = priv.PubKey().SerializeUncompressed()
 		}
 
+		r := sig.R()
+		s := sig.S()
+		hs := s
+		hs.Negate()
+		high := ecdsa.NewSignature(&r, &hs).Serialize()
+
 		cases := [][3][]byte{
 			{pk, raw, hash[:]},
 			{other.PubKey().SerializeCompressed(), raw, hash[:]},
+			{pk, high, hash[:]},
 		}
-		// High-S form of the same signature.
-		r := sig.R()
-		s := sig.S()
-		s.Negate()
-		cases = append(cases, [3][]byte{pk,
-			ecdsa.NewSignature(&r, &s).Serialize(), hash[:]})
 		bad := append([]byte(nil), raw...)
 		bad[rng.Intn(len(bad))] ^= 1
 		cases = append(cases, [3][]byte{pk, bad, hash[:]})
@@ -357,38 +367,30 @@ func TestECDSAVerify(t *testing.T) {
 
 		for _, c := range cases {
 			key, kerr := btcec.ParsePubKey(c[0])
-			for _, der := range []bool{false, true} {
-				var want bool
-				var ps *ecdsa.Signature
-				var serr error
-				if der {
-					ps, serr = ecdsa.ParseDERSignature(c[1])
-				} else {
-					ps, serr = ecdsa.ParseSignature(c[1])
-				}
-				if kerr == nil && serr == nil {
-					want = ps.Verify(c[2], key)
-				}
-				var got bool
-				if der {
-					got = ECDSAVerifyDER(c[0], c[1], c[2])
-				} else {
-					got = ECDSAVerifyBER(c[0], c[1], c[2])
-				}
-				if got != want {
-					t.Fatalf("der=%v: got %v want %v", der,
-						got, want)
-				}
+			ps, serr := ecdsa.ParseSignature(c[1])
+			if kerr != nil || serr != nil {
+				continue
 			}
-			if ECDSASignatureParsesDER(c[1]) &&
-				ECDSAVerifyDER(c[0], c[1], c[2]) !=
-					ECDSAVerifyBER(c[0], c[1], c[2]) {
-
-				t.Fatalf("DER and BER verify disagree on %x", c[1])
+			want := ps.Verify(c[2], key)
+			if got := ECDSAVerify(c[0], c[1], c[2]); got != want {
+				t.Fatalf("got %v want %v (old BER path)", got, want)
 			}
 		}
-		if !ECDSAVerifyDER(pk, raw, hash[:]) {
-			t.Fatalf("valid signature rejected")
+		if !ECDSAVerify(pk, raw, hash[:]) || !ECDSAVerify(pk, high, hash[:]) {
+			t.Fatalf("valid signature or its high-S twin rejected")
+		}
+
+		// Lax-only re-encodings of the same (r, s) verify.
+		rb, sb := r.Bytes(), s.Bytes()
+		for _, enc := range laxReencodings(rng, rb[:], sb[:]) {
+			if !ECDSAVerify(pk, enc, hash[:]) {
+				t.Fatalf("lax re-encoding %x rejected", enc)
+			}
+			if _, _, ok := oldParseBER(enc); ok && !ECDSAVerify(pk, enc,
+				hash[:]) {
+
+				t.Fatalf("old-accepted encoding rejected")
+			}
 		}
 	}
 }

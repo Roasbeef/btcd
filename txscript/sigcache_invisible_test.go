@@ -58,7 +58,7 @@ func randomSigChecks(t *testing.T, rng *rand.Rand, n int) []*sigCheck {
 				pk = pub.SerializeUncompressed()
 			}
 			checks = append(checks, &sigCheck{
-				kind:     ecdsaSigCheckKind(rng.Intn(2) == 0),
+				kind:     sigCheckECDSA,
 				pubKey:   pk,
 				sig:      sig,
 				cacheSig: sig,

@@ -2337,11 +2337,6 @@ func opcodeCheckMultiSig(op *opcode, data []byte, vm *Engine) error {
 		hashType := SigHashType(rawSig[len(rawSig)-1])
 		signature := rawSig[:len(rawSig)-1]
 
-		// The signature is parsed with the DER parser when the strict
-		// encoding flags are set and the BER parser otherwise.
-		strictDER := vm.hasFlag(ScriptVerifyStrictEncoding) ||
-			vm.hasFlag(ScriptVerifyDERSignatures)
-
 		// Only parse and check the signature encoding once.
 		if !sigInfo.parsed {
 			if err := vm.checkHashTypeEncoding(hashType); err != nil {
@@ -2351,16 +2346,10 @@ func opcodeCheckMultiSig(op *opcode, data []byte, vm *Engine) error {
 				return err
 			}
 
-			// Parse the signature.
-			if strictDER {
-				sigInfo.parses = scriptcrypto.ECDSASignatureParsesDER(
-					signature,
-				)
-			} else {
-				sigInfo.parses = scriptcrypto.ECDSASignatureParsesBER(
-					signature,
-				)
-			}
+			// Parse the signature with Bitcoin Core's lax DER
+			// parser (strict DER, when required, was enforced by
+			// checkSignatureEncoding above).
+			sigInfo.parses = scriptcrypto.ECDSASignatureParses(signature)
 			sigInfo.parsed = true
 			if !sigInfo.parses {
 				continue
@@ -2404,7 +2393,7 @@ func opcodeCheckMultiSig(op *opcode, data []byte, vm *Engine) error {
 		}
 
 		valid := checkSignature(vm.sigCache, &sigCheck{
-			kind:     ecdsaSigCheckKind(strictDER),
+			kind:     sigCheckECDSA,
 			pubKey:   pubKey,
 			sig:      signature,
 			cacheSig: signature,

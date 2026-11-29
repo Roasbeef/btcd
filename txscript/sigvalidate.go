@@ -102,9 +102,6 @@ type verifyResult struct {
 type baseSigVerifier struct {
 	vm *Engine
 
-	// strictDER selects the DER (rather than BER) signature parser.
-	strictDER bool
-
 	fullSigBytes []byte
 
 	sigBytes []byte
@@ -117,13 +114,9 @@ type baseSigVerifier struct {
 
 // parseBaseSigAndPubkey attempts to parse a signature and public key according
 // to the base consensus rules, which expect an 33-byte public key and DER or
-// BER encoded signature.  It returns the sighash type and whether the DER
-// parser was used.
+// BER encoded signature.  It returns the sighash type.
 func parseBaseSigAndPubkey(pkBytes, fullSigBytes []byte,
-	vm *Engine) (SigHashType, bool, error) {
-
-	strictEncoding := vm.hasFlag(ScriptVerifyStrictEncoding) ||
-		vm.hasFlag(ScriptVerifyDERSignatures)
+	vm *Engine) (SigHashType, error) {
 
 	// Trim off hashtype from the signature string and check if the
 	// signature and pubkey conform to the strict encoding requirements
@@ -140,34 +133,30 @@ func parseBaseSigAndPubkey(pkBytes, fullSigBytes []byte,
 	hashType := SigHashType(fullSigBytes[len(fullSigBytes)-1])
 	sigBytes := fullSigBytes[:len(fullSigBytes)-1]
 	if err := vm.checkHashTypeEncoding(hashType); err != nil {
-		return 0, false, err
+		return 0, err
 	}
 	if err := vm.checkSignatureEncoding(sigBytes); err != nil {
-		return 0, false, err
+		return 0, err
 	}
 	if err := vm.checkPubKeyEncoding(pkBytes); err != nil {
-		return 0, false, err
+		return 0, err
 	}
 
 	// First, parse the public key, which we expect to be in the proper
 	// encoding.
 	if !scriptcrypto.ECDSAPubKeyParses(pkBytes) {
-		return 0, false, errECDSAParse
+		return 0, errECDSAParse
 	}
 
-	// Next, parse the signature which should be in DER or BER depending on
-	// the active script flags.
-	var sigParses bool
-	if strictEncoding {
-		sigParses = scriptcrypto.ECDSASignatureParsesDER(sigBytes)
-	} else {
-		sigParses = scriptcrypto.ECDSASignatureParsesBER(sigBytes)
-	}
-	if !sigParses {
-		return 0, false, errECDSAParse
+	// Next, parse the signature with Bitcoin Core's lax DER parser.  When
+	// the strict encoding flags are set, checkSignatureEncoding above has
+	// already required strict DER, on which the lax parser agrees with a
+	// strict one.
+	if !scriptcrypto.ECDSASignatureParses(sigBytes) {
+		return 0, errECDSAParse
 	}
 
-	return hashType, strictEncoding, nil
+	return hashType, nil
 }
 
 // parseBaseSigVerifier parses the signature and public key for an ECDSA
@@ -176,7 +165,7 @@ func parseBaseSigAndPubkey(pkBytes, fullSigBytes []byte,
 func parseBaseSigVerifier(pkBytes, fullSigBytes []byte,
 	vm *Engine) (baseSigVerifier, error) {
 
-	hashType, strictDER, err := parseBaseSigAndPubkey(
+	hashType, err := parseBaseSigAndPubkey(
 		pkBytes, fullSigBytes, vm,
 	)
 	if err != nil {
@@ -188,7 +177,6 @@ func parseBaseSigVerifier(pkBytes, fullSigBytes []byte,
 
 	return baseSigVerifier{
 		vm:           vm,
-		strictDER:    strictDER,
 		pkBytes:      pkBytes,
 		sigBytes:     fullSigBytes[:len(fullSigBytes)-1],
 		subScript:    subScript,
@@ -211,28 +199,17 @@ func newBaseSigVerifier(pkBytes, fullSigBytes []byte,
 	return sigVerifier{kind: sigVerifierBase, base: base}, nil
 }
 
-// sigCheckKind selects the signature scheme (and ECDSA parser) of a sigCheck.
+// sigCheckKind selects the signature scheme of a sigCheck.
 type sigCheckKind uint8
 
 const (
-	// sigCheckECDSABER is an ECDSA check with the lax (BER) parser.
-	sigCheckECDSABER sigCheckKind = iota
-
-	// sigCheckECDSADER is an ECDSA check with the strict (DER) parser.
-	sigCheckECDSADER
+	// sigCheckECDSA is an ECDSA check (Bitcoin Core's lax DER parser,
+	// low-S normalisation, verify).
+	sigCheckECDSA sigCheckKind = iota
 
 	// sigCheckSchnorr is a BIP 340 Schnorr check.
 	sigCheckSchnorr
 )
-
-// ecdsaSigCheckKind returns the ECDSA check kind for the parser selected by
-// the strict encoding flags.
-func ecdsaSigCheckKind(strictDER bool) sigCheckKind {
-	if strictDER {
-		return sigCheckECDSADER
-	}
-	return sigCheckECDSABER
-}
 
 // sigCheck is one signature verification the engine performs: sig is a
 // signature over sigHash under pubKey.  cacheSig is the signature encoding the
@@ -241,7 +218,8 @@ func ecdsaSigCheckKind(strictDER bool) sigCheckKind {
 // signature, sig or sig followed by a sighash type byte.
 //
 // By the time a sigCheck is made, pubKey and sig are already known to parse
-// (with the parser kind selects), as the engine checks that first.
+// (scriptcrypto.ECDSASignatureParses for ECDSA), as the engine checks that
+// first.
 type sigCheck struct {
 	kind     sigCheckKind
 	pubKey   []byte
@@ -254,12 +232,10 @@ type sigCheck struct {
 // the check: it consults no cache and has no side effects.
 func verifySigCheck(c *sigCheck) bool {
 	switch c.kind {
-	case sigCheckECDSADER:
-		return scriptcrypto.ECDSAVerifyDER(c.pubKey, c.sig, c.sigHash)
 	case sigCheckSchnorr:
 		return scriptcrypto.SchnorrVerify(c.pubKey, c.sig, c.sigHash)
 	default:
-		return scriptcrypto.ECDSAVerifyBER(c.pubKey, c.sig, c.sigHash)
+		return scriptcrypto.ECDSAVerify(c.pubKey, c.sig, c.sigHash)
 	}
 }
 
@@ -278,7 +254,7 @@ func checkSignature(sigCache *SigCache, c *sigCheck) bool {
 // error is returned if the signature is valid.
 func (b *baseSigVerifier) verifySig(sigHash []byte) bool {
 	return checkSignature(b.vm.sigCache, &sigCheck{
-		kind:     ecdsaSigCheckKind(b.strictDER),
+		kind:     sigCheckECDSA,
 		pubKey:   b.pkBytes,
 		sig:      b.sigBytes,
 		cacheSig: b.sigBytes,
