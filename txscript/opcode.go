@@ -2409,9 +2409,7 @@ func opcodeCheckMultiSig(op *opcode, data []byte, vm *Engine) error {
 			if vm.hashCache != nil {
 				sigHashes = vm.hashCache
 			} else {
-				sigHashes = NewTxSigHashes(
-					&vm.tx, vm.prevOutFetcher,
-				)
+				sigHashes = newTxSigHashes(&vm.tx, vm.prevOuts)
 			}
 
 			hash, err = calcWitnessSignatureHashRaw(script, sigHashes, hashType,

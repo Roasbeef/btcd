@@ -445,9 +445,12 @@ func isValidTaprootSigHash(hashType SigHashType) bool {
 
 // calcTaprootSignatureHashRaw computes the sighash as specified in BIP 143.
 // If an invalid sighash type is passed in, an error is returned.
+//
+// prevOuts[idx] must be the output spent by input idx; it is only read for
+// SIGHASH_ANYONECANPAY and no other entry is read.
 func calcTaprootSignatureHashRaw(sigHashes *TxSigHashes, hType SigHashType,
 	tx *wire.MsgTx, idx int,
-	prevOutFetcher PrevOutputFetcher,
+	prevOuts []*wire.TxOut,
 	sigHashOpts ...TaprootSigHashOption) ([]byte, error) {
 
 	opts := defaultTaprootSighashOptions()
@@ -539,7 +542,7 @@ func calcTaprootSignatureHashRaw(sigHashes *TxSigHashes, hType SigHashType,
 
 		// Next, we'll write out the previous output (amt+script) being
 		// spent itself.
-		prevOut := prevOutFetcher.FetchPrevOutput(input.PreviousOutPoint)
+		prevOut := prevOuts[idx]
 		if err := wire.WriteTxOut(&sigMsg, 0, 0, prevOut); err != nil {
 			return nil, err
 		}
@@ -613,7 +616,8 @@ func CalcTaprootSignatureHash(sigHashes *TxSigHashes, hType SigHashType,
 	prevOutFetcher PrevOutputFetcher) ([]byte, error) {
 
 	return calcTaprootSignatureHashRaw(
-		sigHashes, hType, tx, idx, prevOutFetcher,
+		sigHashes, hType, tx, idx,
+		fetchInputPrevOut(tx, idx, prevOutFetcher),
 	)
 }
 
@@ -639,6 +643,7 @@ func CalcTapscriptSignaturehash(sigHashes *TxSigHashes, hType SigHashType,
 	opts = append(opts, sigHashOpts...)
 
 	return calcTaprootSignatureHashRaw(
-		sigHashes, hType, tx, idx, prevOutFetcher, opts...,
+		sigHashes, hType, tx, idx,
+		fetchInputPrevOut(tx, idx, prevOutFetcher), opts...,
 	)
 }

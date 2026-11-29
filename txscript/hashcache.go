@@ -72,6 +72,12 @@ func calcHashOutputs(tx *wire.MsgTx) chainhash.Hash {
 // PrevOutputFetcher is an interface used to supply the sighash cache with the
 // previous output information needed to calculate the pre-computed sighash
 // midstate for taproot transactions.
+//
+// NOTE: Implementations must be deterministic and free of side effects: the
+// script engine and the sighash functions resolve the previous outputs they
+// may need into a slice (indexed by input) up front, so FetchPrevOutput can be
+// called for an input whose output ends up not being read, and is not called
+// again later.
 type PrevOutputFetcher interface {
 	// FetchPrevOutput attempts to fetch the previous output referenced by
 	// the passed outpoint. A nil value will be returned if the passed
@@ -150,13 +156,46 @@ func (m *MultiPrevOutFetcher) Merge(other *MultiPrevOutFetcher) {
 // PrevOutputFetcher interface.
 var _ PrevOutputFetcher = (*MultiPrevOutFetcher)(nil)
 
+// fetchPrevOuts resolves the previous output of every input of tx through
+// fetcher: the result r has r[i] = fetcher.FetchPrevOutput(tx.TxIn[i].
+// PreviousOutPoint).  A nil fetcher resolves to a nil slice, so that reading
+// any entry panics just as calling a method on the nil fetcher did.
+func fetchPrevOuts(tx *wire.MsgTx, fetcher PrevOutputFetcher) []*wire.TxOut {
+	if fetcher == nil {
+		return nil
+	}
+
+	prevOuts := make([]*wire.TxOut, len(tx.TxIn))
+	for i, txIn := range tx.TxIn {
+		prevOuts[i] = fetcher.FetchPrevOutput(txIn.PreviousOutPoint)
+	}
+	return prevOuts
+}
+
+// fetchInputPrevOut resolves only the previous output of input idx: the
+// result r has len(tx.TxIn) entries, all nil except r[idx] =
+// fetcher.FetchPrevOutput(tx.TxIn[idx].PreviousOutPoint).  A nil fetcher, or
+// an idx outside the inputs, resolves to a nil slice.
+func fetchInputPrevOut(tx *wire.MsgTx, idx int,
+	fetcher PrevOutputFetcher) []*wire.TxOut {
+
+	if fetcher == nil || idx < 0 || idx >= len(tx.TxIn) {
+		return nil
+	}
+
+	prevOuts := make([]*wire.TxOut, len(tx.TxIn))
+	prevOuts[idx] = fetcher.FetchPrevOutput(tx.TxIn[idx].PreviousOutPoint)
+	return prevOuts
+}
+
 // calcHashInputAmounts computes a hash digest of the input amounts of all
 // inputs referenced in the passed transaction. This hash pre computation is only
-// used for validating taproot inputs.
-func calcHashInputAmounts(tx *wire.MsgTx, inputFetcher PrevOutputFetcher) chainhash.Hash {
+// used for validating taproot inputs.  prevOuts[i] is the output spent by
+// input i.
+func calcHashInputAmounts(tx *wire.MsgTx, prevOuts []*wire.TxOut) chainhash.Hash {
 	var b bytes.Buffer
-	for _, txIn := range tx.TxIn {
-		prevOut := inputFetcher.FetchPrevOutput(txIn.PreviousOutPoint)
+	for i := range tx.TxIn {
+		prevOut := prevOuts[i]
 
 		_ = binary.Write(&b, binary.LittleEndian, prevOut.Value)
 	}
@@ -166,11 +205,11 @@ func calcHashInputAmounts(tx *wire.MsgTx, inputFetcher PrevOutputFetcher) chainh
 
 // calcHashInputAmts computes the hash digest of all the previous input scripts
 // referenced by the passed transaction. This hash pre computation is only used
-// for validating taproot inputs.
-func calcHashInputScripts(tx *wire.MsgTx, inputFetcher PrevOutputFetcher) chainhash.Hash {
+// for validating taproot inputs.  prevOuts[i] is the output spent by input i.
+func calcHashInputScripts(tx *wire.MsgTx, prevOuts []*wire.TxOut) chainhash.Hash {
 	var b bytes.Buffer
-	for _, txIn := range tx.TxIn {
-		prevOut := inputFetcher.FetchPrevOutput(txIn.PreviousOutPoint)
+	for i := range tx.TxIn {
+		prevOut := prevOuts[i]
 
 		_ = wire.WriteVarBytes(&b, 0, prevOut.PkScript)
 	}
@@ -211,6 +250,12 @@ type TxSigHashes struct {
 func NewTxSigHashes(tx *wire.MsgTx,
 	inputFetcher PrevOutputFetcher) *TxSigHashes {
 
+	return newTxSigHashes(tx, fetchPrevOuts(tx, inputFetcher))
+}
+
+// newTxSigHashes is NewTxSigHashes over resolved previous outputs: prevOuts[i]
+// is the output spent by input i (see fetchPrevOuts).
+func newTxSigHashes(tx *wire.MsgTx, prevOuts []*wire.TxOut) *TxSigHashes {
 	var (
 		sigHashes TxSigHashes
 		zeroHash  chainhash.Hash
@@ -226,7 +271,7 @@ func NewTxSigHashes(tx *wire.MsgTx,
 	// Based on the above distinction, we'll run through all the referenced
 	// inputs to determine what we need to compute.
 	var hasV0Inputs, hasV1Inputs bool
-	for _, txIn := range tx.TxIn {
+	for i, txIn := range tx.TxIn {
 		// If this is a coinbase input, then we know that we only need
 		// the v0 midstate (though it won't be used) in this instance.
 		outpoint := txIn.PreviousOutPoint
@@ -235,7 +280,7 @@ func NewTxSigHashes(tx *wire.MsgTx,
 			continue
 		}
 
-		prevOut := inputFetcher.FetchPrevOutput(outpoint)
+		prevOut := prevOuts[i]
 
 		// If this is spending a script that looks like a taproot output,
 		// then we'll need to pre-compute the extra taproot data.
@@ -283,10 +328,10 @@ func NewTxSigHashes(tx *wire.MsgTx,
 	// Finally, we'll compute the taproot specific data if needed.
 	if hasV1Inputs {
 		sigHashes.HashInputAmountsV1 = calcHashInputAmounts(
-			tx, inputFetcher,
+			tx, prevOuts,
 		)
 		sigHashes.HashInputScriptsV1 = calcHashInputScripts(
-			tx, inputFetcher,
+			tx, prevOuts,
 		)
 	}
 
