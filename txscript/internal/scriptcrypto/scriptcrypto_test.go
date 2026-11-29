@@ -1,0 +1,477 @@
+// Copyright (c) 2026 The btcsuite developers
+// Use of this source code is governed by an ISC
+// license that can be found in the LICENSE file.
+
+package scriptcrypto
+
+import (
+	"bytes"
+	"crypto/sha1"
+	"crypto/sha256"
+	"math/big"
+	"math/rand"
+	"reflect"
+	"testing"
+
+	"github.com/btcsuite/btcd/btcec/v2"
+	"github.com/btcsuite/btcd/btcec/v2/ecdsa"
+	"github.com/btcsuite/btcd/btcec/v2/schnorr"
+	"github.com/btcsuite/btcd/chainhash/v2"
+	"golang.org/x/crypto/ripemd160"
+)
+
+var (
+	curveP = btcec.S256().P
+	curveN = btcec.S256().N
+)
+
+// TestHashes checks the hash wrappers against the libraries they wrap.
+func TestHashes(t *testing.T) {
+	rng := rand.New(rand.NewSource(1))
+	for i := 0; i < 2000; i++ {
+		data := make([]byte, rng.Intn(300))
+		rng.Read(data)
+		if i == 0 {
+			data = nil
+		}
+
+		if got, want := Sha256(data), sha256.Sum256(data); got != want {
+			t.Fatalf("Sha256 mismatch")
+		}
+		if got, want := Sha1(data), sha1.Sum(data); got != want {
+			t.Fatalf("Sha1 mismatch")
+		}
+		r := ripemd160.New()
+		r.Write(data)
+		if got := Ripemd160(data); !bytes.Equal(got[:], r.Sum(nil)) {
+			t.Fatalf("Ripemd160 mismatch")
+		}
+		s := sha256.Sum256(data)
+		r = ripemd160.New()
+		r.Write(s[:])
+		if got := Hash160(data); !bytes.Equal(got[:], r.Sum(nil)) {
+			t.Fatalf("Hash160 mismatch")
+		}
+		if got := Hash256(data); !bytes.Equal(got[:],
+			chainhash.DoubleHashB(data)) {
+
+			t.Fatalf("Hash256 mismatch")
+		}
+		ss := sha256.Sum256(s[:])
+		if Hash256(data) != ss {
+			t.Fatalf("Hash256 is not sha256(sha256)")
+		}
+
+		tags := [][]byte{chainhash.TagTapLeaf, chainhash.TagTapBranch,
+			chainhash.TagTapTweak, chainhash.TagTapSighash,
+			[]byte("other tag"), nil}
+		for _, tag := range tags {
+			th := sha256.Sum256(tag)
+			h := sha256.New()
+			h.Write(th[:])
+			h.Write(th[:])
+			h.Write(data)
+			if got := TaggedHash(tag, data); !bytes.Equal(got[:],
+				h.Sum(nil)) {
+
+				t.Fatalf("TaggedHash(%q) mismatch", tag)
+			}
+		}
+	}
+}
+
+// specScalar implements "with leading zero bytes removed is at most 32
+// bytes and 1 <= int(X) <= n-1".
+func specScalar(b []byte) bool {
+	for len(b) > 0 && b[0] == 0 {
+		b = b[1:]
+	}
+	if len(b) > 32 {
+		return false
+	}
+	v := new(big.Int).SetBytes(b)
+	return v.Sign() > 0 && v.Cmp(curveN) < 0
+}
+
+// specCanonical implements the DER canonical integer encoding condition.
+func specCanonical(b []byte) bool {
+	if b[0]&0x80 != 0 {
+		return false
+	}
+	if len(b) > 1 && b[0] == 0x00 && b[1]&0x80 == 0 {
+		return false
+	}
+	return true
+}
+
+// specECDSASig is the accept condition documented on
+// ECDSASignatureParsesBER/DER, written independently of btcec.
+func specECDSASig(sig []byte, der bool) bool {
+	L := len(sig)
+	if L < 8 || (der && L > 72) {
+		return false
+	}
+	if sig[0] != 0x30 {
+		return false
+	}
+	tl := int(byte(sig[1] + 2))
+	if tl < 8 || tl > L {
+		return false
+	}
+	T := sig[:tl]
+	if T[2] != 0x02 {
+		return false
+	}
+	rLen := int(T[3])
+	if rLen < 1 || rLen > len(T)-7 {
+		return false
+	}
+	R := T[4 : 4+rLen]
+	if !specScalar(R) || (der && !specCanonical(R)) {
+		return false
+	}
+	if T[4+rLen] != 0x02 {
+		return false
+	}
+	sLen := int(T[5+rLen])
+	if sLen < 1 || sLen > len(T)-(6+rLen) {
+		return false
+	}
+	S := T[6+rLen : 6+rLen+sLen]
+	if !specScalar(S) || (der && !specCanonical(S)) {
+		return false
+	}
+	return 6+rLen+sLen == len(T)
+}
+
+// randomInt returns a random big-endian integer encoding of the given length,
+// biased towards boundary values.
+func randomInt(rng *rand.Rand, l int) []byte {
+	b := make([]byte, l)
+	switch rng.Intn(6) {
+	case 0:
+		// all zero
+	case 1:
+		for i := range b {
+			b[i] = 0xff
+		}
+	case 2:
+		if l > 0 {
+			b[0] = 0x80
+		}
+	case 3:
+		rng.Read(b)
+		if l > 1 {
+			b[0] = 0
+		}
+	case 4:
+		n := curveN.Bytes()
+		if l >= 32 {
+			copy(b[l-32:], n)
+			// N, N-1 or N+1
+			v := new(big.Int).SetBytes(b)
+			v.Add(v, big.NewInt(int64(rng.Intn(3)-1)))
+			if v.Sign() >= 0 && len(v.Bytes()) <= l {
+				b = v.FillBytes(make([]byte, l))
+			}
+		} else {
+			rng.Read(b)
+		}
+	default:
+		rng.Read(b)
+	}
+	return b
+}
+
+// randomECDSASig builds a near-DER signature with random perturbations.
+func randomECDSASig(rng *rand.Rand) []byte {
+	r := randomInt(rng, 1+rng.Intn(34))
+	s := randomInt(rng, 1+rng.Intn(34))
+	sig := []byte{0x30, byte(4 + len(r) + len(s)), 0x02, byte(len(r))}
+	sig = append(sig, r...)
+	sig = append(sig, 0x02, byte(len(s)))
+	sig = append(sig, s...)
+	switch rng.Intn(8) {
+	case 0:
+		sig[rng.Intn(len(sig))] = byte(rng.Intn(256))
+	case 1:
+		sig = append(sig, byte(rng.Intn(256)))
+	case 2:
+		sig = sig[:rng.Intn(len(sig)+1)]
+	case 3:
+		sig[1] = byte(rng.Intn(256))
+	case 4:
+		sig[1] = byte(254 + rng.Intn(2))
+	}
+	return sig
+}
+
+// TestECDSASignatureParseSpec checks both parse predicates against the
+// independent rendering of their documented accept conditions, and against
+// the btcec parsers.
+func TestECDSASignatureParseSpec(t *testing.T) {
+	rng := rand.New(rand.NewSource(2))
+	for i := 0; i < 300000; i++ {
+		sig := randomECDSASig(rng)
+		for _, der := range []bool{false, true} {
+			var got bool
+			var err error
+			if der {
+				got = ECDSASignatureParsesDER(sig)
+				_, err = ecdsa.ParseDERSignature(sig)
+			} else {
+				got = ECDSASignatureParsesBER(sig)
+				_, err = ecdsa.ParseSignature(sig)
+			}
+			if got != (err == nil) {
+				t.Fatalf("der=%v %x: wrapper %v, btcec err %v",
+					der, sig, got, err)
+			}
+			if spec := specECDSASig(sig, der); got != spec {
+				t.Fatalf("der=%v %x: got %v, documented spec "+
+					"says %v", der, sig, got, spec)
+			}
+		}
+	}
+}
+
+// specECDSAPubKey is the accept condition documented on ECDSAPubKeyParses.
+func specECDSAPubKey(pk []byte) bool {
+	onCurve := func(x, y *big.Int) bool {
+		lhs := new(big.Int).Mul(y, y)
+		lhs.Mod(lhs, curveP)
+		rhs := new(big.Int).Exp(x, big.NewInt(3), curveP)
+		rhs.Add(rhs, big.NewInt(7))
+		rhs.Mod(rhs, curveP)
+		return lhs.Cmp(rhs) == 0
+	}
+	switch {
+	case len(pk) == 33 && (pk[0] == 0x02 || pk[0] == 0x03):
+		x := new(big.Int).SetBytes(pk[1:33])
+		if x.Cmp(curveP) >= 0 {
+			return false
+		}
+		rhs := new(big.Int).Exp(x, big.NewInt(3), curveP)
+		rhs.Add(rhs, big.NewInt(7))
+		rhs.Mod(rhs, curveP)
+		return new(big.Int).ModSqrt(rhs, curveP) != nil
+	case len(pk) == 65 && (pk[0] == 0x04 || pk[0] == 0x06 ||
+		pk[0] == 0x07):
+
+		x := new(big.Int).SetBytes(pk[1:33])
+		y := new(big.Int).SetBytes(pk[33:65])
+		if x.Cmp(curveP) >= 0 || y.Cmp(curveP) >= 0 || !onCurve(x, y) {
+			return false
+		}
+		if pk[0] == 0x06 && y.Bit(0) != 0 {
+			return false
+		}
+		if pk[0] == 0x07 && y.Bit(0) != 1 {
+			return false
+		}
+		return true
+	}
+	return false
+}
+
+// TestECDSAPubKeyParseSpec checks ECDSAPubKeyParses against its documented
+// conditions on valid, perturbed and random keys of all encodings.
+func TestECDSAPubKeyParseSpec(t *testing.T) {
+	rng := rand.New(rand.NewSource(3))
+	for i := 0; i < 20000; i++ {
+		priv, _ := btcec.NewPrivateKey()
+		pub := priv.PubKey()
+		var pk []byte
+		switch rng.Intn(5) {
+		case 0:
+			pk = pub.SerializeCompressed()
+		case 1:
+			pk = pub.SerializeUncompressed()
+		case 2:
+			pk = pub.SerializeUncompressed()
+			pk[0] = 0x06 | (pk[64] & 1)
+			if rng.Intn(2) == 0 {
+				pk[0] ^= 1
+			}
+		case 3:
+			l := []int{0, 1, 32, 33, 34, 64, 65, 66}[rng.Intn(8)]
+			pk = make([]byte, l)
+			rng.Read(pk)
+		case 4:
+			pk = pub.SerializeCompressed()
+			if rng.Intn(2) == 0 {
+				pk = pub.SerializeUncompressed()
+			}
+			pk[rng.Intn(len(pk))] ^= byte(1 << uint(rng.Intn(8)))
+		}
+		if rng.Intn(10) == 0 && len(pk) >= 33 {
+			// x >= p.
+			for j := 1; j < 33; j++ {
+				pk[j] = 0xff
+			}
+		}
+		got := ECDSAPubKeyParses(pk)
+		_, err := btcec.ParsePubKey(pk)
+		if got != (err == nil) {
+			t.Fatalf("%x: wrapper %v, btcec err %v", pk, got, err)
+		}
+		if spec := specECDSAPubKey(pk); got != spec {
+			t.Fatalf("%x: got %v, documented spec says %v", pk, got,
+				spec)
+		}
+	}
+}
+
+// TestECDSAVerify checks ECDSAVerifyBER/DER against btcec on valid, high-S,
+// corrupted and wrong-key signatures.
+func TestECDSAVerify(t *testing.T) {
+	rng := rand.New(rand.NewSource(4))
+	for i := 0; i < 3000; i++ {
+		priv, _ := btcec.NewPrivateKey()
+		other, _ := btcec.NewPrivateKey()
+		var hash [32]byte
+		rng.Read(hash[:])
+		sig := ecdsa.Sign(priv, hash[:])
+		raw := sig.Serialize()
+		pk := priv.PubKey().SerializeCompressed()
+		if rng.Intn(2) == 0 {
+			pk = priv.PubKey().SerializeUncompressed()
+		}
+
+		cases := [][3][]byte{
+			{pk, raw, hash[:]},
+			{other.PubKey().SerializeCompressed(), raw, hash[:]},
+		}
+		// High-S form of the same signature.
+		r := sig.R()
+		s := sig.S()
+		s.Negate()
+		cases = append(cases, [3][]byte{pk,
+			ecdsa.NewSignature(&r, &s).Serialize(), hash[:]})
+		bad := append([]byte(nil), raw...)
+		bad[rng.Intn(len(bad))] ^= 1
+		cases = append(cases, [3][]byte{pk, bad, hash[:]})
+		badHash := hash
+		badHash[0] ^= 1
+		cases = append(cases, [3][]byte{pk, raw, badHash[:]})
+
+		for _, c := range cases {
+			key, kerr := btcec.ParsePubKey(c[0])
+			for _, der := range []bool{false, true} {
+				var want bool
+				var ps *ecdsa.Signature
+				var serr error
+				if der {
+					ps, serr = ecdsa.ParseDERSignature(c[1])
+				} else {
+					ps, serr = ecdsa.ParseSignature(c[1])
+				}
+				if kerr == nil && serr == nil {
+					want = ps.Verify(c[2], key)
+				}
+				var got bool
+				if der {
+					got = ECDSAVerifyDER(c[0], c[1], c[2])
+				} else {
+					got = ECDSAVerifyBER(c[0], c[1], c[2])
+				}
+				if got != want {
+					t.Fatalf("der=%v: got %v want %v", der,
+						got, want)
+				}
+			}
+			if ECDSASignatureParsesDER(c[1]) &&
+				ECDSAVerifyDER(c[0], c[1], c[2]) !=
+					ECDSAVerifyBER(c[0], c[1], c[2]) {
+
+				t.Fatalf("DER and BER verify disagree on %x", c[1])
+			}
+		}
+		if !ECDSAVerifyDER(pk, raw, hash[:]) {
+			t.Fatalf("valid signature rejected")
+		}
+	}
+}
+
+// TestSchnorr checks the Schnorr wrappers, including exact error values.
+func TestSchnorr(t *testing.T) {
+	rng := rand.New(rand.NewSource(5))
+	for i := 0; i < 3000; i++ {
+		priv, _ := btcec.NewPrivateKey()
+		var hash [32]byte
+		rng.Read(hash[:])
+		sig, err := schnorr.Sign(priv, hash[:])
+		if err != nil {
+			t.Fatal(err)
+		}
+		raw := sig.Serialize()
+		pk := schnorr.SerializePubKey(priv.PubKey())
+
+		keys := [][]byte{pk, nil, {}, make([]byte, 31),
+			make([]byte, 32), bytes.Repeat([]byte{0xff}, 32)}
+		k := make([]byte, 32)
+		rng.Read(k)
+		keys = append(keys, k)
+		sigs := [][]byte{raw, nil, make([]byte, 63), make([]byte, 65)}
+		highR := append([]byte(nil), raw...)
+		copy(highR[:32], bytes.Repeat([]byte{0xff}, 32))
+		highS := append([]byte(nil), raw...)
+		// s + n: accepted by the parser (reduced mod n).
+		sv := new(big.Int).SetBytes(raw[32:])
+		sv.Add(sv, curveN)
+		if sv.BitLen() <= 256 {
+			copy(highS[32:], sv.FillBytes(make([]byte, 32)))
+		}
+		flip := append([]byte(nil), raw...)
+		flip[rng.Intn(64)] ^= 1
+		sigs = append(sigs, highR, highS, flip)
+
+		for _, key := range keys {
+			_, wantErr := schnorr.ParsePubKey(key)
+			if gotErr := SchnorrPubKeyParse(key); !reflect.DeepEqual(
+				gotErr, wantErr) {
+
+				t.Fatalf("key %x: err %v, want %v", key, gotErr,
+					wantErr)
+			}
+			if (len(key) == 32) && wantErr == nil &&
+				new(big.Int).SetBytes(key).Cmp(curveP) >= 0 {
+
+				t.Fatalf("key >= p accepted")
+			}
+		}
+		for _, s := range sigs {
+			_, wantErr := schnorr.ParseSignature(s)
+			gotErr := SchnorrSignatureParse(s)
+			if !reflect.DeepEqual(gotErr, wantErr) {
+				t.Fatalf("sig %x: err %v, want %v", s, gotErr,
+					wantErr)
+			}
+			spec := len(s) == 64 &&
+				new(big.Int).SetBytes(s[:32]).Cmp(curveP) < 0
+			if (gotErr == nil) != spec {
+				t.Fatalf("sig %x: parse %v, spec %v", s, gotErr,
+					spec)
+			}
+		}
+		for _, key := range keys {
+			for _, s := range sigs {
+				var want bool
+				pkObj, kerr := schnorr.ParsePubKey(key)
+				sObj, serr := schnorr.ParseSignature(s)
+				if kerr == nil && serr == nil {
+					want = sObj.Verify(hash[:], pkObj)
+				}
+				if got := SchnorrVerify(key, s, hash[:]); got != want {
+					t.Fatalf("verify mismatch")
+				}
+			}
+		}
+		if !SchnorrVerify(pk, raw, hash[:]) {
+			t.Fatalf("valid signature rejected")
+		}
+		if SchnorrVerify(pk, raw, hash[:31]) {
+			t.Fatalf("31-byte message accepted")
+		}
+	}
+}
