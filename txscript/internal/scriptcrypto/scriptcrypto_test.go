@@ -393,6 +393,12 @@ func TestECDSAVerify(t *testing.T) {
 	}
 }
 
+// highSValue reports whether a 64-byte signature has s >= n.
+func highSValue(sig []byte) bool {
+	return len(sig) == 64 &&
+		new(big.Int).SetBytes(sig[32:]).Cmp(curveN) >= 0
+}
+
 // TestSchnorr checks the Schnorr wrappers, including exact error values.
 func TestSchnorr(t *testing.T) {
 	rng := rand.New(rand.NewSource(5))
@@ -416,7 +422,7 @@ func TestSchnorr(t *testing.T) {
 		highR := append([]byte(nil), raw...)
 		copy(highR[:32], bytes.Repeat([]byte{0xff}, 32))
 		highS := append([]byte(nil), raw...)
-		// s + n: accepted by the parser (reduced mod n).
+		// s + n: rejected (BIP 340: fail if s >= n).
 		sv := new(big.Int).SetBytes(raw[32:])
 		sv.Add(sv, curveN)
 		if sv.BitLen() <= 256 {
@@ -441,14 +447,21 @@ func TestSchnorr(t *testing.T) {
 			}
 		}
 		for _, s := range sigs {
+			// The library's error, or - for a library that does
+			// not range-check s (btcec/v2 < v2.5.1) - the s >= n
+			// error btcec/v2.5.1 returns.
 			_, wantErr := schnorr.ParseSignature(s)
+			if wantErr == nil && highSValue(s) {
+				wantErr = errSchnorrSTooBig
+			}
 			gotErr := SchnorrSignatureParse(s)
 			if !reflect.DeepEqual(gotErr, wantErr) {
 				t.Fatalf("sig %x: err %v, want %v", s, gotErr,
 					wantErr)
 			}
 			spec := len(s) == 64 &&
-				new(big.Int).SetBytes(s[:32]).Cmp(curveP) < 0
+				new(big.Int).SetBytes(s[:32]).Cmp(curveP) < 0 &&
+				new(big.Int).SetBytes(s[32:]).Cmp(curveN) < 0
 			if (gotErr == nil) != spec {
 				t.Fatalf("sig %x: parse %v, spec %v", s, gotErr,
 					spec)
@@ -459,7 +472,7 @@ func TestSchnorr(t *testing.T) {
 				var want bool
 				pkObj, kerr := schnorr.ParsePubKey(key)
 				sObj, serr := schnorr.ParseSignature(s)
-				if kerr == nil && serr == nil {
+				if kerr == nil && serr == nil && !highSValue(s) {
 					want = sObj.Verify(hash[:], pkObj)
 				}
 				if got := SchnorrVerify(key, s, hash[:]); got != want {
@@ -472,6 +485,103 @@ func TestSchnorr(t *testing.T) {
 		}
 		if SchnorrVerify(pk, raw, hash[:31]) {
 			t.Fatalf("31-byte message accepted")
+		}
+	}
+}
+
+// TestScalarBelowOrder checks the range check as a pure function of 32 bytes
+// against math/big on boundary and random values.
+func TestScalarBelowOrder(t *testing.T) {
+	one := big.NewInt(1)
+	enc := func(v *big.Int) []byte { return v.FillBytes(make([]byte, 32)) }
+	max := new(big.Int).Sub(new(big.Int).Lsh(one, 256), one)
+	cases := []struct {
+		v    *big.Int
+		want bool
+	}{
+		{big.NewInt(0), true},
+		{big.NewInt(1), true},
+		{new(big.Int).Sub(curveN, one), true},
+		{new(big.Int).Set(curveN), false},
+		{new(big.Int).Add(curveN, one), false},
+		{max, false},
+		{new(big.Int).Sub(curveP, one), false},
+	}
+	for _, c := range cases {
+		if got := ScalarBelowOrder(enc(c.v)); got != c.want {
+			t.Fatalf("ScalarBelowOrder(%x) = %v, want %v", enc(c.v),
+				got, c.want)
+		}
+	}
+	for _, l := range []int{0, 31, 33} {
+		if ScalarBelowOrder(make([]byte, l)) {
+			t.Fatalf("length %d accepted", l)
+		}
+	}
+	rng := rand.New(rand.NewSource(14))
+	for i := 0; i < 200000; i++ {
+		b := make([]byte, 32)
+		rng.Read(b)
+		if i%2 == 0 {
+			// Share a long prefix with n.
+			k := rng.Intn(33)
+			copy(b, curveN.Bytes()[:k])
+		}
+		want := new(big.Int).SetBytes(b).Cmp(curveN) < 0
+		if ScalarBelowOrder(b) != want {
+			t.Fatalf("ScalarBelowOrder(%x) != %v", b, want)
+		}
+	}
+}
+
+// TestSchnorrRejectsHighS checks that s >= n is rejected at parse and at
+// verify, that s = n-1 passes the range check, and that for valid signatures
+// (r, s) every encoding with s replaced by a value >= n is rejected.
+func TestSchnorrRejectsHighS(t *testing.T) {
+	one := big.NewInt(1)
+	max := new(big.Int).Sub(new(big.Int).Lsh(one, 256), one)
+	highs := []*big.Int{new(big.Int).Set(curveN),
+		new(big.Int).Add(curveN, one), max}
+
+	rng := rand.New(rand.NewSource(15))
+	for i := 0; i < 200; i++ {
+		priv, _ := btcec.NewPrivateKey()
+		var hash [32]byte
+		rng.Read(hash[:])
+		sig, err := schnorr.Sign(priv, hash[:])
+		if err != nil {
+			t.Fatal(err)
+		}
+		raw := sig.Serialize()
+		pk := schnorr.SerializePubKey(priv.PubKey())
+		if SchnorrSignatureParse(raw) != nil || !SchnorrVerify(pk, raw, hash[:]) {
+			t.Fatalf("valid signature rejected")
+		}
+
+		// Random values in [n, 2^256) as well as the boundaries.
+		vals := append([]*big.Int(nil), highs...)
+		gap := new(big.Int).Sub(new(big.Int).Lsh(one, 256), curveN)
+		vals = append(vals, new(big.Int).Add(curveN,
+			new(big.Int).Rand(rng, gap)))
+		for _, v := range vals {
+			bad := append([]byte(nil), raw...)
+			copy(bad[32:], v.FillBytes(make([]byte, 32)))
+			err := SchnorrSignatureParse(bad)
+			if err == nil || !reflect.DeepEqual(err, errSchnorrSTooBig) {
+				t.Fatalf("s=%x: parse err %v", bad[32:], err)
+			}
+			if SchnorrVerify(pk, bad, hash[:]) {
+				t.Fatalf("s=%x: verified", bad[32:])
+			}
+		}
+
+		// s = n-1 passes the range check (the signature itself is
+		// then just wrong).
+		edge := append([]byte(nil), raw...)
+		copy(edge[32:], new(big.Int).Sub(curveN, one).FillBytes(
+			make([]byte, 32)))
+		if err := SchnorrSignatureParse(edge); err != nil {
+			t.Fatalf("s = n-1 rejected at parse: %v", err)
 		}
 	}
 }
