@@ -70,7 +70,7 @@ func (t *ScriptTokenizer) Next() bool {
 	// the other op codes.
 	t.opcodePos++
 
-	op := &opcodeArrayRef[t.script[t.offset]]
+	op := &opcodeArrayRef[t.script[int(t.offset)]]
 	switch {
 	// No additional data.  Note that some of the opcodes, notably OP_1NEGATE,
 	// OP_0, and OP_[1-16] represent the data themselves.
@@ -82,7 +82,7 @@ func (t *ScriptTokenizer) Next() bool {
 
 	// Data pushes of specific lengths -- OP_DATA_[1-75].
 	case op.length > 1:
-		script := t.script[t.offset:]
+		script := t.script[int(t.offset):]
 		if len(script) < op.length {
 			str := "opcode " + op.name + " requires more bytes than the script " +
 				"has remaining"
@@ -98,7 +98,7 @@ func (t *ScriptTokenizer) Next() bool {
 
 	// Data pushes with parsed lengths -- OP_PUSHDATA{1,2,4}.
 	case op.length < 0:
-		script := t.script[t.offset+1:]
+		script := t.script[int(t.offset)+1:]
 		if len(script) < -op.length {
 			str := "opcode " + op.name + " requires more bytes than the script " +
 				"has remaining"
@@ -138,7 +138,7 @@ func (t *ScriptTokenizer) Next() bool {
 		// Move the offset forward and set the opcode and data accordingly.
 		t.offset += 1 + int32(-op.length) + dataLen
 		t.op = op
-		t.data = script[:dataLen]
+		t.data = script[:int(dataLen)]
 		return true
 	}
 

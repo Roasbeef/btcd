@@ -109,7 +109,9 @@ func (s *stack) PeekByteArray(idx int32) ([]byte, error) {
 		return nil, scriptError(ErrInvalidStackOperation, str)
 	}
 
-	return s.stk[sz-idx-1], nil
+	// Index with int: 0 <= idx < sz was checked above, so this is the
+	// same element as s.stk[sz-idx-1] in int32 arithmetic.
+	return s.stk[len(s.stk)-int(idx)-1], nil
 }
 
 // PeekInt returns the Nth item on the stack as a script num without removing
@@ -148,17 +150,22 @@ func (s *stack) nipN(idx int32) ([]byte, error) {
 		return nil, scriptError(ErrInvalidStackOperation, str)
 	}
 
-	so := s.stk[sz-idx-1]
-	if idx == 0 {
-		s.stk = s.stk[:sz-1]
-	} else if idx == sz-1 {
+	// All indexing and slicing below uses int bounds.  With
+	// 0 <= idx <= sz-1 checked above, n and i equal sz and idx, and none
+	// of the int32 expressions this replaces could overflow.
+	n := len(s.stk)
+	i := int(idx)
+	so := s.stk[n-i-1]
+	if i == 0 {
+		s.stk = s.stk[:n-1]
+	} else if i == n-1 {
 		// Shift in place so the backing array (and its preallocated
 		// capacity) is kept.  Nothing else references the array.
 		copy(s.stk, s.stk[1:])
-		s.stk = s.stk[:sz-1]
+		s.stk = s.stk[:n-1]
 	} else {
-		s1 := s.stk[sz-idx : sz]
-		s.stk = s.stk[:sz-idx-1]
+		s1 := s.stk[n-i : n]
+		s.stk = s.stk[:n-i-1]
 		s.stk = append(s.stk, s1...)
 	}
 	return so, nil

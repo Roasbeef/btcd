@@ -203,10 +203,11 @@ func removeOpcodeRaw(script []byte, opcode byte) []byte {
 		if tokenizer.Opcode() == opcode {
 			if result == nil {
 				result = make([]byte, 0, len(script))
-				result = append(result, script[:prevOffset]...)
+				result = append(result, script[:int(prevOffset)]...)
 			}
 		} else if result != nil {
-			result = append(result, script[prevOffset:tokenizer.ByteIndex()]...)
+			result = append(result,
+				script[int(prevOffset):int(tokenizer.ByteIndex())]...)
 		}
 		prevOffset = tokenizer.ByteIndex()
 	}
@@ -311,11 +312,11 @@ func removeMatchingDataPush(t *ScriptTokenizer, script, dataToRemove []byte,
 		if result == nil {
 			fullPushLen := t.ByteIndex() - prevOffset
 			result = make([]byte, 0, int32(len(script))-fullPushLen)
-			result = append(result, script[0:prevOffset]...)
+			result = append(result, script[0:int(prevOffset)]...)
 		}
 		found = true
 	} else if result != nil {
-		result = append(result, script[prevOffset:t.ByteIndex()]...)
+		result = append(result, script[int(prevOffset):int(t.ByteIndex())]...)
 	}
 
 	return result, t.ByteIndex(), found
