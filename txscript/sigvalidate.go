@@ -8,7 +8,6 @@ import (
 	"errors"
 	"fmt"
 
-	"github.com/btcsuite/btcd/chainhash/v2"
 	"github.com/btcsuite/btcd/txscript/v2/internal/scriptcrypto"
 	"github.com/btcsuite/btcd/wire/v2"
 )
@@ -213,33 +212,79 @@ func newBaseSigVerifier(pkBytes, fullSigBytes []byte,
 	return sigVerifier{kind: sigVerifierBase, base: base}, nil
 }
 
-// verifyECDSA verifies an ECDSA signature (without sighash type byte) over
-// sigHash with the DER or BER parser.
-func verifyECDSA(pkBytes, sigBytes, sigHash []byte, strictDER bool) bool {
+// sigCheckKind selects the signature scheme (and ECDSA parser) of a sigCheck.
+type sigCheckKind uint8
+
+const (
+	// sigCheckECDSABER is an ECDSA check with the lax (BER) parser.
+	sigCheckECDSABER sigCheckKind = iota
+
+	// sigCheckECDSADER is an ECDSA check with the strict (DER) parser.
+	sigCheckECDSADER
+
+	// sigCheckSchnorr is a BIP 340 Schnorr check.
+	sigCheckSchnorr
+)
+
+// ecdsaSigCheckKind returns the ECDSA check kind for the parser selected by
+// the strict encoding flags.
+func ecdsaSigCheckKind(strictDER bool) sigCheckKind {
 	if strictDER {
-		return scriptcrypto.ECDSAVerifyDER(pkBytes, sigBytes, sigHash)
+		return sigCheckECDSADER
 	}
-	return scriptcrypto.ECDSAVerifyBER(pkBytes, sigBytes, sigHash)
+	return sigCheckECDSABER
+}
+
+// sigCheck is one signature verification the engine performs: sig is a
+// signature over sigHash under pubKey.  cacheSig is the signature encoding the
+// signature cache keys on, and determines sig: for ECDSA it is sig itself (the
+// signature without its sighash type byte), for Schnorr it is the full witness
+// signature, sig or sig followed by a sighash type byte.
+//
+// By the time a sigCheck is made, pubKey and sig are already known to parse
+// (with the parser kind selects), as the engine checks that first.
+type sigCheck struct {
+	kind     sigCheckKind
+	pubKey   []byte
+	sig      []byte
+	cacheSig []byte
+	sigHash  []byte
+}
+
+// verifySigCheck is the consensus signature check.  It is a pure function of
+// the check: it consults no cache and has no side effects.
+func verifySigCheck(c *sigCheck) bool {
+	switch c.kind {
+	case sigCheckECDSADER:
+		return scriptcrypto.ECDSAVerifyDER(c.pubKey, c.sig, c.sigHash)
+	case sigCheckSchnorr:
+		return scriptcrypto.SchnorrVerify(c.pubKey, c.sig, c.sigHash)
+	default:
+		return scriptcrypto.ECDSAVerifyBER(c.pubKey, c.sig, c.sigHash)
+	}
+}
+
+// checkSignature performs a signature check for the engine.  Without a cache
+// it is exactly verifySigCheck; with one, the result comes from
+// (*SigCache).checkSignature, which returns the same value (see there).  This
+// is the only place the script engine touches a SigCache.
+func checkSignature(sigCache *SigCache, c *sigCheck) bool {
+	if sigCache == nil {
+		return verifySigCheck(c)
+	}
+	return sigCache.checkSignature(c)
 }
 
 // verifySig attempts to verify the signature given the computed sighash. A nil
 // error is returned if the signature is valid.
 func (b *baseSigVerifier) verifySig(sigHash []byte) bool {
-	var valid bool
-	if b.vm.sigCache != nil {
-		var sigHashBytes chainhash.Hash
-		copy(sigHashBytes[:], sigHash[:])
-
-		valid = b.vm.sigCache.Exists(sigHashBytes, b.sigBytes, b.pkBytes)
-		if !valid && verifyECDSA(b.pkBytes, b.sigBytes, sigHash, b.strictDER) {
-			b.vm.sigCache.Add(sigHashBytes, b.sigBytes, b.pkBytes)
-			valid = true
-		}
-	} else {
-		valid = verifyECDSA(b.pkBytes, b.sigBytes, sigHash, b.strictDER)
-	}
-
-	return valid
+	return checkSignature(b.vm.sigCache, &sigCheck{
+		kind:     ecdsaSigCheckKind(b.strictDER),
+		pubKey:   b.pkBytes,
+		sig:      b.sigBytes,
+		cacheSig: b.sigBytes,
+		sigHash:  sigHash,
+	})
 }
 
 // Verify returns whether or not the signature verifier context deems the
@@ -407,30 +452,13 @@ func newTaprootSigVerifier(pkBytes []byte, fullSigBytes []byte,
 // verifySig attempts to verify a BIP 340 signature using the internal public
 // key and signature, and the passed sigHash as the message digest.
 func (t *taprootSigVerifier) verifySig(sigHash []byte) bool {
-	// At this point, we can check to see if this signature is already
-	// included in the sigCache and is valid or not (if one was passed in).
-	cacheKey, _ := chainhash.NewHash(sigHash)
-	if t.sigCache != nil {
-		if t.sigCache.Exists(*cacheKey, t.fullSigBytes, t.pkBytes) {
-			return true
-		}
-	}
-
-	// If we didn't find the entry in the cache, then we'll perform full
-	// verification as normal, adding the entry to the cache if it's found
-	// to be valid.
-	sigValid := scriptcrypto.SchnorrVerify(t.pkBytes, t.sigBytes, sigHash)
-	if sigValid {
-		if t.sigCache != nil {
-			// The sig is valid, so we'll add it to the cache.
-			t.sigCache.Add(*cacheKey, t.fullSigBytes, t.pkBytes)
-		}
-
-		return true
-	}
-
-	// Otherwise the sig is invalid if we get to this point.
-	return false
+	return checkSignature(t.sigCache, &sigCheck{
+		kind:     sigCheckSchnorr,
+		pubKey:   t.pkBytes,
+		sig:      t.sigBytes,
+		cacheSig: t.fullSigBytes,
+		sigHash:  sigHash,
+	})
 }
 
 // Verify returns whether or not the signature verifier context deems the

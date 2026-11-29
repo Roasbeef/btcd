@@ -66,6 +66,35 @@ func (s *SigCache) Exists(sigHash chainhash.Hash, sig []byte, pubKey []byte) boo
 	return ok && bytes.Equal(entry.pubKey, pubKey) && bytes.Equal(entry.sig, sig)
 }
 
+// checkSignature returns verifySigCheck(c), using the cache to skip the
+// verification when an entry for exactly (c.sigHash, c.cacheSig, c.pubKey) is
+// present, and adding that entry when the verification succeeds.
+//
+// Hits are semantically invisible: entries are only added after a successful
+// verification, keyed on the exact sighash, signature and public key bytes
+// (cacheSig determines the verified signature, see sigCheck), and eviction
+// only removes entries.  A hit therefore implies an earlier successful check
+// of the same bytes.  Schnorr and ECDSA entries cannot meet
+// (x-only keys are 32 bytes, ECDSA keys that parse are 33 or 65), and for
+// ECDSA the engine only makes the check after the signature parsed under the
+// active (BER or DER) parser; both parsers produce the same (r, s) whenever
+// both accept, so the earlier success implies verifySigCheck(c).  This
+// relies on entries only coming from here: an entry inserted through the
+// exported Add for a signature that does not verify would be trusted.
+func (s *SigCache) checkSignature(c *sigCheck) bool {
+	var sigHash chainhash.Hash
+	copy(sigHash[:], c.sigHash)
+
+	if s.Exists(sigHash, c.cacheSig, c.pubKey) {
+		return true
+	}
+	if !verifySigCheck(c) {
+		return false
+	}
+	s.Add(sigHash, c.cacheSig, c.pubKey)
+	return true
+}
+
 // Add adds an entry for a signature over 'sigHash' under public key 'pubKey'
 // to the signature cache. In the event that the SigCache is 'full', an
 // existing entry is randomly chosen to be evicted in order to make space for
