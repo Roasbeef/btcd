@@ -29,6 +29,20 @@ func VerifyTaprootKeySpend(witnessProgram []byte, rawSig []byte, tx *wire.MsgTx,
 	inputIndex int, prevOuts PrevOutputFetcher, hashCache *TxSigHashes,
 	sigCache *SigCache) error {
 
+	return verifyTaprootKeySpend(
+		witnessProgram, rawSig, tx, inputIndex,
+		fetchInputPrevOut(tx, inputIndex, prevOuts), hashCache,
+		sigCache,
+	)
+}
+
+// verifyTaprootKeySpend is VerifyTaprootKeySpend over resolved previous
+// outputs: prevOuts[inputIndex] is the output spent by the input (only read
+// for SIGHASH_ANYONECANPAY).
+func verifyTaprootKeySpend(witnessProgram []byte, rawSig []byte,
+	tx *wire.MsgTx, inputIndex int, prevOuts []*wire.TxOut,
+	hashCache *TxSigHashes, sigCache *SigCache) error {
+
 	// First, we'll need to extract the public key from the witness
 	// program.
 	rawKey := witnessProgram

@@ -280,7 +280,7 @@ func (s *baseSigVerifier) verifySegwitV0() verifyResult {
 	if s.vm.hashCache != nil {
 		sigHashes = s.vm.hashCache
 	} else {
-		sigHashes = NewTxSigHashes(&s.vm.tx, s.vm.prevOutFetcher)
+		sigHashes = newTxSigHashes(&s.vm.tx, s.vm.prevOuts)
 	}
 
 	sigHash, err := calcWitnessSignatureHashRaw(
@@ -320,7 +320,8 @@ type taprootSigVerifier struct {
 
 	annex []byte
 
-	prevOuts PrevOutputFetcher
+	// prevOuts[inputIndex] is the output spent by the input.
+	prevOuts []*wire.TxOut
 }
 
 // parseTaprootSigAndPubKey attempts to parse the public key and signature for
@@ -378,7 +379,7 @@ func parseTaprootSigAndPubKey(pkBytes, rawSig []byte,
 // newTaprootSigVerifier returns a new instance of a taproot sig verifier given
 // the necessary contextual information.
 func newTaprootSigVerifier(pkBytes []byte, fullSigBytes []byte,
-	tx *wire.MsgTx, inputIndex int, prevOuts PrevOutputFetcher,
+	tx *wire.MsgTx, inputIndex int, prevOuts []*wire.TxOut,
 	sigCache *SigCache, hashCache *TxSigHashes,
 	annex []byte) (*taprootSigVerifier, error) {
 
@@ -487,7 +488,7 @@ func newBaseTapscriptSigVerifier(pkBytes, rawSig []byte,
 	// as normal.
 	case 32:
 		baseTaprootVerifier, err := newTaprootSigVerifier(
-			pkBytes, rawSig, &vm.tx, vm.txIdx, vm.prevOutFetcher,
+			pkBytes, rawSig, &vm.tx, vm.txIdx, vm.prevOuts,
 			vm.sigCache, vm.hashCache, vm.taprootCtx.annex,
 		)
 		if err != nil {

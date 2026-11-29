@@ -98,7 +98,9 @@ func RawTxInTaprootSignature(tx *wire.MsgTx, sigHashes *TxSigHashes, idx int,
 	// First, we'll start by compute the top-level taproot sighash.
 	sigHash, err := calcTaprootSignatureHashRaw(
 		sigHashes, hashType, tx, idx,
-		NewCannedPrevOutputFetcher(pkScript, amt),
+		fetchInputPrevOut(
+			tx, idx, NewCannedPrevOutputFetcher(pkScript, amt),
+		),
 	)
 	if err != nil {
 		return nil, err
@@ -172,7 +174,9 @@ func RawTxInTapscriptSignature(tx *wire.MsgTx, sigHashes *TxSigHashes, idx int,
 	tapLeafHash := tapLeaf.TapHash()
 	sigHash, err := calcTaprootSignatureHashRaw(
 		sigHashes, hashType, tx, idx,
-		NewCannedPrevOutputFetcher(pkScript, amt),
+		fetchInputPrevOut(
+			tx, idx, NewCannedPrevOutputFetcher(pkScript, amt),
+		),
 		WithBaseTapscriptVersion(blankCodeSepValue, tapLeafHash[:]),
 	)
 	if err != nil {

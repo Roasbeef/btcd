@@ -266,17 +266,22 @@ type Engine struct {
 	// hashCache caches the midstate of segwit v0 and v1 sighashes to
 	// optimize worst-case hashing complexity.
 	//
-	// prevOutFetcher is used to look up all the previous output of
-	// taproot transactions, as that information is hashed into the
-	// sighash digest for such inputs.
-	flags          ScriptFlags
-	tx             wire.MsgTx
-	txIdx          int
-	version        uint16
-	bip16          bool
-	sigCache       *SigCache
-	hashCache      *TxSigHashes
-	prevOutFetcher PrevOutputFetcher
+	// prevOuts holds the previous outputs spent by the transaction's
+	// inputs, indexed by input, as resolved from the PrevOutputFetcher
+	// passed to NewEngine (the engine never calls the fetcher itself).
+	// It is nil for spends that are not witness programs (they never read
+	// it) and when no fetcher was passed.  Otherwise it has len(tx.TxIn)
+	// entries; prevOuts[txIdx] is always resolved, and every entry is
+	// resolved when no hashCache was passed, since the segwit v0 sighash
+	// midstate is then computed from all of them.
+	flags     ScriptFlags
+	tx        wire.MsgTx
+	txIdx     int
+	version   uint16
+	bip16     bool
+	sigCache  *SigCache
+	hashCache *TxSigHashes
+	prevOuts  []*wire.TxOut
 
 	// The following fields handle keeping track of the current execution state
 	// of the engine.
@@ -735,9 +740,9 @@ func (vm *Engine) verifyWitnessProgram(witness wire.TxWitness) error {
 			// removing the annex), we'll do normal taproot
 			// keyspend validation.
 			rawSig := witness[0]
-			err := VerifyTaprootKeySpend(
+			err := verifyTaprootKeySpend(
 				vm.witnessProgram, rawSig, &vm.tx, vm.txIdx,
-				vm.prevOutFetcher, vm.hashCache, vm.sigCache,
+				vm.prevOuts, vm.hashCache, vm.sigCache,
 			)
 			if err != nil {
 				// TODO(roasbeef): proper error
@@ -1649,11 +1654,10 @@ func NewEngine(scriptPubKey []byte, tx *wire.MsgTx, txIdx int, flags ScriptFlags
 	// when it should be. The same goes for segwit which will pull in
 	// additional scripts for execution from the witness stack.
 	vm := Engine{
-		flags:          flags,
-		sigCache:       sigCache,
-		hashCache:      hashCache,
-		inputAmount:    inputAmount,
-		prevOutFetcher: prevOutFetcher,
+		flags:       flags,
+		sigCache:    sigCache,
+		hashCache:   hashCache,
+		inputAmount: inputAmount,
 	}
 	if vm.hasFlag(ScriptVerifyCleanStack) && (!vm.hasFlag(ScriptBip16) &&
 		!vm.hasFlag(ScriptVerifyWitness)) {
@@ -1738,6 +1742,18 @@ func NewEngine(scriptPubKey []byte, tx *wire.MsgTx, txIdx int, flags ScriptFlags
 
 	vm.tx = *tx
 	vm.txIdx = txIdx
+
+	// Resolve the previous outputs the engine can read.  Only witness
+	// program spends read them: segwit v0 needs all of them to compute
+	// the sighash midstate when no hashCache was passed, and taproot reads
+	// the spent output of this input for SIGHASH_ANYONECANPAY.
+	if vm.witnessProgram != nil {
+		if hashCache == nil {
+			vm.prevOuts = fetchPrevOuts(tx, prevOutFetcher)
+		} else {
+			vm.prevOuts = fetchInputPrevOut(tx, txIdx, prevOutFetcher)
+		}
+	}
 
 	return &vm, nil
 }
