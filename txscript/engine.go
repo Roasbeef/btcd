@@ -9,7 +9,6 @@ import (
 	"bytes"
 	"crypto/sha256"
 	"fmt"
-	"math/big"
 	"strings"
 
 	"github.com/btcsuite/btcd/btcec/v2"
@@ -152,8 +151,47 @@ const (
 	TaprootWitnessVersion = 1
 )
 
-// halforder is used to tame ECDSA malleability (see BIP0062).
-var halfOrder = new(big.Int).Rsh(btcec.S256().N, 1)
+// halfOrder is half the order N of the secp256k1 group, floor(N/2), as a
+// 32-byte big-endian constant.  It is used to tame ECDSA malleability (see
+// BIP0062): a signature's S value must not exceed it when ScriptVerifyLowS is
+// set.
+//
+//	N   = 0xFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFEBAAEDCE6AF48A03BBFD25E8CD0364141
+//	N/2 = 0x7FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFF5D576E7357A4501DDFE92F46681B20A0
+var halfOrder = [32]byte{
+	0x7f, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff,
+	0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff,
+	0x5d, 0x57, 0x6e, 0x73, 0x57, 0xa4, 0x50, 0x1d,
+	0xdf, 0xe9, 0x2f, 0x46, 0x68, 0x1b, 0x20, 0xa0,
+}
+
+// isHighS reports whether the unsigned big-endian integer encoded by s is
+// strictly greater than halfOrder.  s may have any length, including zero
+// (which encodes 0) and lengths above 32 with or without leading zero bytes;
+// the result equals new(big.Int).SetBytes(s).Cmp(halfOrder) > 0.
+func isHighS(s []byte) bool {
+	// Leading zero bytes do not change the value.
+	for len(s) > 0 && s[0] == 0 {
+		s = s[1:]
+	}
+
+	// More than 32 significant bytes is at least 2^256 > halfOrder; fewer
+	// than 32 is below 2^248 < halfOrder.
+	if len(s) > len(halfOrder) {
+		return true
+	}
+	if len(s) < len(halfOrder) {
+		return false
+	}
+
+	// Equal lengths: big-endian comparison is lexicographic.
+	for i := 0; i < len(halfOrder); i++ {
+		if s[i] != halfOrder[i] {
+			return s[i] > halfOrder[i]
+		}
+	}
+	return false
+}
 
 // taprootExecutionCtx houses the special context-specific information we need
 // to validate a taproot script spend. This includes the annex, the running sig
@@ -1460,8 +1498,7 @@ func (vm *Engine) checkSignatureEncoding(sig []byte) error {
 	// verifies.  This would result in changing the transaction hash and thus is
 	// a source of malleability.
 	if vm.hasFlag(ScriptVerifyLowS) {
-		sValue := new(big.Int).SetBytes(sig[sOffset : sOffset+sLen])
-		if sValue.Cmp(halfOrder) > 0 {
+		if isHighS(sig[sOffset : sOffset+sLen]) {
 			return scriptError(ErrSigHighS, "signature is not canonical due "+
 				"to unnecessarily high S value")
 		}
