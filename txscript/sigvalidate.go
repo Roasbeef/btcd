@@ -5,14 +5,23 @@
 package txscript
 
 import (
+	"errors"
 	"fmt"
 
-	"github.com/btcsuite/btcd/btcec/v2"
-	"github.com/btcsuite/btcd/btcec/v2/ecdsa"
-	"github.com/btcsuite/btcd/btcec/v2/schnorr"
 	"github.com/btcsuite/btcd/chainhash/v2"
+	"github.com/btcsuite/btcd/txscript/v2/internal/scriptcrypto"
 	"github.com/btcsuite/btcd/wire/v2"
 )
+
+// schnorrSignatureSize is the size of a BIP 340 signature without a sighash
+// type byte.
+const schnorrSignatureSize = 64
+
+// errECDSAParse is returned when an ECDSA public key or signature fails to
+// parse.  Like the parse errors it replaces, it is not a script Error, so the
+// checksig opcodes treat it as a failed signature rather than a script
+// failure.
+var errECDSAParse = errors.New("ecdsa public key or signature does not parse")
 
 // sigVerifierKind identifies which of the signature validation contexts a
 // sigVerifier performs.  At this point in Bitcoin's history, there're four
@@ -95,9 +104,8 @@ type verifyResult struct {
 type baseSigVerifier struct {
 	vm *Engine
 
-	pubKey *btcec.PublicKey
-
-	sig *ecdsa.Signature
+	// strictDER selects the DER (rather than BER) signature parser.
+	strictDER bool
 
 	fullSigBytes []byte
 
@@ -111,9 +119,10 @@ type baseSigVerifier struct {
 
 // parseBaseSigAndPubkey attempts to parse a signature and public key according
 // to the base consensus rules, which expect an 33-byte public key and DER or
-// BER encoded signature.
+// BER encoded signature.  It returns the sighash type and whether the DER
+// parser was used.
 func parseBaseSigAndPubkey(pkBytes, fullSigBytes []byte,
-	vm *Engine) (*btcec.PublicKey, *ecdsa.Signature, SigHashType, error) {
+	vm *Engine) (SigHashType, bool, error) {
 
 	strictEncoding := vm.hasFlag(ScriptVerifyStrictEncoding) ||
 		vm.hasFlag(ScriptVerifyDERSignatures)
@@ -133,35 +142,34 @@ func parseBaseSigAndPubkey(pkBytes, fullSigBytes []byte,
 	hashType := SigHashType(fullSigBytes[len(fullSigBytes)-1])
 	sigBytes := fullSigBytes[:len(fullSigBytes)-1]
 	if err := vm.checkHashTypeEncoding(hashType); err != nil {
-		return nil, nil, 0, err
+		return 0, false, err
 	}
 	if err := vm.checkSignatureEncoding(sigBytes); err != nil {
-		return nil, nil, 0, err
+		return 0, false, err
 	}
 	if err := vm.checkPubKeyEncoding(pkBytes); err != nil {
-		return nil, nil, 0, err
+		return 0, false, err
 	}
 
 	// First, parse the public key, which we expect to be in the proper
 	// encoding.
-	pubKey, err := btcec.ParsePubKey(pkBytes)
-	if err != nil {
-		return nil, nil, 0, err
+	if !scriptcrypto.ECDSAPubKeyParses(pkBytes) {
+		return 0, false, errECDSAParse
 	}
 
 	// Next, parse the signature which should be in DER or BER depending on
 	// the active script flags.
-	var signature *ecdsa.Signature
+	var sigParses bool
 	if strictEncoding {
-		signature, err = ecdsa.ParseDERSignature(sigBytes)
+		sigParses = scriptcrypto.ECDSASignatureParsesDER(sigBytes)
 	} else {
-		signature, err = ecdsa.ParseSignature(sigBytes)
+		sigParses = scriptcrypto.ECDSASignatureParsesBER(sigBytes)
 	}
-	if err != nil {
-		return nil, nil, 0, err
+	if !sigParses {
+		return 0, false, errECDSAParse
 	}
 
-	return pubKey, signature, hashType, nil
+	return hashType, strictEncoding, nil
 }
 
 // parseBaseSigVerifier parses the signature and public key for an ECDSA
@@ -170,7 +178,7 @@ func parseBaseSigAndPubkey(pkBytes, fullSigBytes []byte,
 func parseBaseSigVerifier(pkBytes, fullSigBytes []byte,
 	vm *Engine) (baseSigVerifier, error) {
 
-	pubKey, sig, hashType, err := parseBaseSigAndPubkey(
+	hashType, strictDER, err := parseBaseSigAndPubkey(
 		pkBytes, fullSigBytes, vm,
 	)
 	if err != nil {
@@ -182,9 +190,8 @@ func parseBaseSigVerifier(pkBytes, fullSigBytes []byte,
 
 	return baseSigVerifier{
 		vm:           vm,
-		pubKey:       pubKey,
+		strictDER:    strictDER,
 		pkBytes:      pkBytes,
-		sig:          sig,
 		sigBytes:     fullSigBytes[:len(fullSigBytes)-1],
 		subScript:    subScript,
 		hashType:     hashType,
@@ -206,6 +213,15 @@ func newBaseSigVerifier(pkBytes, fullSigBytes []byte,
 	return sigVerifier{kind: sigVerifierBase, base: base}, nil
 }
 
+// verifyECDSA verifies an ECDSA signature (without sighash type byte) over
+// sigHash with the DER or BER parser.
+func verifyECDSA(pkBytes, sigBytes, sigHash []byte, strictDER bool) bool {
+	if strictDER {
+		return scriptcrypto.ECDSAVerifyDER(pkBytes, sigBytes, sigHash)
+	}
+	return scriptcrypto.ECDSAVerifyBER(pkBytes, sigBytes, sigHash)
+}
+
 // verifySig attempts to verify the signature given the computed sighash. A nil
 // error is returned if the signature is valid.
 func (b *baseSigVerifier) verifySig(sigHash []byte) bool {
@@ -215,12 +231,12 @@ func (b *baseSigVerifier) verifySig(sigHash []byte) bool {
 		copy(sigHashBytes[:], sigHash[:])
 
 		valid = b.vm.sigCache.Exists(sigHashBytes, b.sigBytes, b.pkBytes)
-		if !valid && b.sig.Verify(sigHash, b.pubKey) {
+		if !valid && verifyECDSA(b.pkBytes, b.sigBytes, sigHash, b.strictDER) {
 			b.vm.sigCache.Add(sigHashBytes, b.sigBytes, b.pkBytes)
 			valid = true
 		}
 	} else {
-		valid = b.sig.Verify(sigHash, b.pubKey)
+		valid = verifyECDSA(b.pkBytes, b.sigBytes, sigHash, b.strictDER)
 	}
 
 	return valid
@@ -286,11 +302,12 @@ func (s *baseSigVerifier) verifySegwitV0() verifyResult {
 // taprootSigVerifier verifies signatures according to the segwit v1 rules,
 // which are described in BIP 341.
 type taprootSigVerifier struct {
-	pubKey  *btcec.PublicKey
 	pkBytes []byte
 
 	fullSigBytes []byte
-	sig          *schnorr.Signature
+
+	// sigBytes is the 64-byte signature without the sighash type byte.
+	sigBytes []byte
 
 	hashType SigHashType
 
@@ -308,31 +325,27 @@ type taprootSigVerifier struct {
 
 // parseTaprootSigAndPubKey attempts to parse the public key and signature for
 // a taproot spend that may be a keyspend or script path spend. This function
-// returns an error if the pubkey is invalid, or the sig is.
+// returns an error if the pubkey is invalid, or the sig is.  On success it
+// returns the 64-byte signature and the sighash type.
 func parseTaprootSigAndPubKey(pkBytes, rawSig []byte,
-) (*btcec.PublicKey, *schnorr.Signature, SigHashType, error) {
+) ([]byte, SigHashType, error) {
 
-	// Now that we have the raw key, we'll parse it into a schnorr public
-	// key we can work with.
-	pubKey, err := schnorr.ParsePubKey(pkBytes)
-	if err != nil {
-		return nil, nil, 0, err
+	// Now that we have the raw key, we'll check that it parses as a schnorr
+	// public key.
+	if err := scriptcrypto.SchnorrPubKeyParse(pkBytes); err != nil {
+		return nil, 0, err
 	}
 
 	// Next, we'll parse the signature, which may or may not be appended
 	// with the desired sighash flag.
-	var (
-		sig         *schnorr.Signature
-		sigHashType SigHashType
-	)
+	var sigHashType SigHashType
 	switch {
 	// If the signature is exactly 64 bytes, then we know we're using the
 	// implicit SIGHASH_DEFAULT sighash type.
-	case len(rawSig) == schnorr.SignatureSize:
+	case len(rawSig) == schnorrSignatureSize:
 		// First, parse out the signature which is just the raw sig itself.
-		sig, err = schnorr.ParseSignature(rawSig)
-		if err != nil {
-			return nil, nil, 0, err
+		if err := scriptcrypto.SchnorrSignatureParse(rawSig); err != nil {
+			return nil, 0, err
 		}
 
 		// If the sig is 64 bytes, then we'll assume that it's the
@@ -343,24 +356,23 @@ func parseTaprootSigAndPubKey(pkBytes, rawSig []byte,
 	// Otherwise, if this is a signature, with a sighash looking byte
 	// appended that isn't all zero, then we'll extract the sighash from
 	// the end of the signature.
-	case len(rawSig) == schnorr.SignatureSize+1 && rawSig[64] != 0:
+	case len(rawSig) == schnorrSignatureSize+1 && rawSig[64] != 0:
 		// Extract the sighash type, then snip off the last byte so we can
 		// parse the signature.
-		sigHashType = SigHashType(rawSig[schnorr.SignatureSize])
+		sigHashType = SigHashType(rawSig[schnorrSignatureSize])
 
-		rawSig = rawSig[:schnorr.SignatureSize]
-		sig, err = schnorr.ParseSignature(rawSig)
-		if err != nil {
-			return nil, nil, 0, err
+		rawSig = rawSig[:schnorrSignatureSize]
+		if err := scriptcrypto.SchnorrSignatureParse(rawSig); err != nil {
+			return nil, 0, err
 		}
 
 	// Otherwise, this is an invalid signature, so we need to bail out.
 	default:
 		str := fmt.Sprintf("invalid sig len: %v", len(rawSig))
-		return nil, nil, 0, scriptError(ErrInvalidTaprootSigLen, str)
+		return nil, 0, scriptError(ErrInvalidTaprootSigLen, str)
 	}
 
-	return pubKey, sig, sigHashType, nil
+	return rawSig, sigHashType, nil
 }
 
 // newTaprootSigVerifier returns a new instance of a taproot sig verifier given
@@ -370,7 +382,7 @@ func newTaprootSigVerifier(pkBytes []byte, fullSigBytes []byte,
 	sigCache *SigCache, hashCache *TxSigHashes,
 	annex []byte) (*taprootSigVerifier, error) {
 
-	pubKey, sig, sigHashType, err := parseTaprootSigAndPubKey(
+	sigBytes, sigHashType, err := parseTaprootSigAndPubKey(
 		pkBytes, fullSigBytes,
 	)
 	if err != nil {
@@ -378,9 +390,8 @@ func newTaprootSigVerifier(pkBytes []byte, fullSigBytes []byte,
 	}
 
 	return &taprootSigVerifier{
-		pubKey:       pubKey,
 		pkBytes:      pkBytes,
-		sig:          sig,
+		sigBytes:     sigBytes,
 		fullSigBytes: fullSigBytes,
 		hashType:     sigHashType,
 		tx:           tx,
@@ -407,7 +418,7 @@ func (t *taprootSigVerifier) verifySig(sigHash []byte) bool {
 	// If we didn't find the entry in the cache, then we'll perform full
 	// verification as normal, adding the entry to the cache if it's found
 	// to be valid.
-	sigValid := t.sig.Verify(sigHash, t.pubKey)
+	sigValid := scriptcrypto.SchnorrVerify(t.pkBytes, t.sigBytes, sigHash)
 	if sigValid {
 		if t.sigCache != nil {
 			// The sig is valid, so we'll add it to the cache.
@@ -454,7 +465,7 @@ func (vm *Engine) checkTapscriptPubKeyEncoding(pkBytes []byte) error {
 	case len(pkBytes) == 0:
 		return scriptError(ErrTaprootPubkeyIsEmpty, "")
 
-	case len(pkBytes) != schnorr.PubKeyBytesLen &&
+	case len(pkBytes) != 32 &&
 		vm.hasFlag(ScriptVerifyDiscourageUpgradeablePubkeyType):
 
 		str := fmt.Sprintf("pubkey of length %v was used", len(pkBytes))
@@ -474,7 +485,7 @@ func newBaseTapscriptSigVerifier(pkBytes, rawSig []byte,
 	switch len(pkBytes) {
 	// If the public key is 32 byte as we expect, then we'll parse things
 	// as normal.
-	case schnorr.PubKeyBytesLen:
+	case 32:
 		baseTaprootVerifier, err := newTaprootSigVerifier(
 			pkBytes, rawSig, &vm.tx, vm.txIdx, vm.prevOutFetcher,
 			vm.sigCache, vm.hashCache, vm.taprootCtx.annex,

@@ -11,7 +11,6 @@ import (
 	"github.com/btcsuite/btcd/btcec/v2"
 	"github.com/btcsuite/btcd/btcec/v2/schnorr"
 	"github.com/btcsuite/btcd/chainhash/v2"
-	"github.com/btcsuite/btcd/wire/v2"
 	secp "github.com/decred/dcrd/dcrec/secp256k1/v4"
 )
 
@@ -49,48 +48,6 @@ const (
 	ControlBlockMaxSize = ControlBlockBaseSize + (ControlBlockNodeSize *
 		ControlBlockMaxNodeCount)
 )
-
-// VerifyTaprootKeySpend attempts to verify a top-level taproot key spend,
-// returning a non-nil error if the passed signature is invalid.  If a sigCache
-// is passed in, then the sig cache will be consulted to skip full verification
-// of a signature that has already been seen. Witness program here should be
-// the 32-byte x-only schnorr output public key.
-//
-// NOTE: The TxSigHashes MUST be passed in and fully populated.
-func VerifyTaprootKeySpend(witnessProgram []byte, rawSig []byte, tx *wire.MsgTx,
-	inputIndex int, prevOuts PrevOutputFetcher, hashCache *TxSigHashes,
-	sigCache *SigCache) error {
-
-	// First, we'll need to extract the public key from the witness
-	// program.
-	rawKey := witnessProgram
-
-	// Extract the annex if it exists, so we can compute the proper
-	// sighash below.
-	var annex []byte
-	witness := tx.TxIn[inputIndex].Witness
-	if isAnnexedWitness(witness) {
-		annex, _ = extractAnnex(witness)
-	}
-
-	// Now that we have the public key, we can create a new top-level
-	// keyspend verifier that'll handle all the sighash and schnorr
-	// specifics for us.
-	keySpendVerifier, err := newTaprootSigVerifier(
-		rawKey, rawSig, tx, inputIndex, prevOuts, sigCache,
-		hashCache, annex,
-	)
-	if err != nil {
-		return err
-	}
-
-	result := keySpendVerifier.Verify()
-	if result.sigValid {
-		return nil
-	}
-
-	return scriptError(ErrTaprootSigInvalid, "")
-}
 
 // ControlBlock houses the structured witness input for a taproot spend. This
 // includes the internal taproot key, the leaf version, and finally a nearly
@@ -152,89 +109,30 @@ func (c *ControlBlock) ToBytes() ([]byte, error) {
 
 // RootHash calculates the root hash of a tapscript given the revealed script.
 func (c *ControlBlock) RootHash(revealedScript []byte) []byte {
-	// We'll start by creating a new tapleaf from the revealed script,
-	// this'll serve as the initial hash we'll use to incrementally
-	// reconstruct the merkle root using the control block elements.
-	merkleAccumulator := NewTapLeaf(c.LeafVersion, revealedScript).TapHash()
-
-	// Now that we have our initial hash, we'll parse the control block one
-	// node at a time to build up our merkle accumulator into the taproot
-	// commitment.
-	//
-	// The control block is a series of nodes that serve as an inclusion
-	// proof as we can start hashing with our leaf, with each internal
-	// branch, until we reach the root.
-	numNodes := len(c.InclusionProof) / ControlBlockNodeSize
-	for nodeOffset := 0; nodeOffset < numNodes; nodeOffset++ {
-		// Extract the new node using our index to serve as a 32-byte
-		// offset.
-		leafOffset := 32 * nodeOffset
-		nextNode := c.InclusionProof[leafOffset : leafOffset+32]
-
-		merkleAccumulator = tapBranchHash(merkleAccumulator[:], nextNode)
-	}
-
-	return merkleAccumulator[:]
+	return tapscriptRootHash(c.LeafVersion, c.InclusionProof, revealedScript)
 }
 
 // ParseControlBlock attempts to parse the raw bytes of a control block. An
 // error is returned if the control block isn't well formed, or can't be
 // parsed.
 func ParseControlBlock(ctrlBlock []byte) (*ControlBlock, error) {
-	// The control block minimally must contain 33 bytes (for the leaf
-	// version and internal key) along with at least a single value
-	// comprising the merkle proof. If not, then it's invalid.
-	switch {
-	// The control block must minimally have 33 bytes for the internal
-	// public key and script leaf version.
-	case len(ctrlBlock) < ControlBlockBaseSize:
-		str := fmt.Sprintf("min size is %v bytes, control block "+
-			"is %v bytes", ControlBlockBaseSize, len(ctrlBlock))
-		return nil, scriptError(ErrControlBlockTooSmall, str)
-
-	// The control block can't be larger than a proof for the largest
-	// possible tapscript merkle tree with 2^128 leaves.
-	case len(ctrlBlock) > ControlBlockMaxSize:
-		str := fmt.Sprintf("max size is %v, control block is %v bytes",
-			ControlBlockMaxSize, len(ctrlBlock))
-		return nil, scriptError(ErrControlBlockTooLarge, str)
-
-	// Ignoring the fixed sized portion, we expect the total number of
-	// remaining bytes to be a multiple of the node size, which is 32
-	// bytes.
-	case (len(ctrlBlock)-ControlBlockBaseSize)%ControlBlockNodeSize != 0:
-		str := fmt.Sprintf("control block proof is not a multiple "+
-			"of 32: %v", len(ctrlBlock)-ControlBlockBaseSize)
-		return nil, scriptError(ErrControlBlockInvalidLength, str)
-	}
-
-	// With the basic sanity checking complete, we can now parse the
-	// control block.
-	leafVersion := TapscriptLeafVersion(ctrlBlock[0] & TaprootLeafMask)
-
-	// Extract the parity of the y coordinate of the internal key.
-	var yIsOdd bool
-	if ctrlBlock[0]&0x01 == 0x01 {
-		yIsOdd = true
-	}
-
-	// Next, we'll parse the public key, which is the 32 bytes following
-	// the leaf version.
-	rawKey := ctrlBlock[1:33]
-	pubKey, err := schnorr.ParsePubKey(rawKey)
+	fields, err := parseControlBlockFields(ctrlBlock)
 	if err != nil {
 		return nil, err
 	}
 
-	// The rest of the bytes are the control block itself, which encodes a
-	// merkle proof of inclusion.
-	proofBytes := ctrlBlock[33:]
+	// The key was already checked by parseControlBlockFields, so this
+	// cannot fail.
+	pubKey, err := schnorr.ParsePubKey(fields.internalKey)
+	if err != nil {
+		return nil, err
+	}
 
 	return &ControlBlock{
 		InternalKey:     pubKey,
-		OutputKeyYIsOdd: yIsOdd,
-		LeafVersion:     leafVersion,
-		InclusionProof:  proofBytes,
+		OutputKeyYIsOdd: fields.outputKeyYIsOdd,
+		LeafVersion:     fields.leafVersion,
+		InclusionProof:  fields.inclusionProof,
 	}, nil
 }
 
@@ -435,18 +333,7 @@ func NewTapLeaf(leafVersion TapscriptLeafVersion, script []byte) TapLeaf {
 // digest is computed as: h_tapleaf(leafVersion || compactSizeof(script) ||
 // script).
 func (t TapLeaf) TapHash() chainhash.Hash {
-	// TODO(roasbeef): cache these and the branch due to the recursive
-	// call, so memoize
-
-	// The leaf encoding is: leafVersion || compactSizeof(script) ||
-	// script, where compactSizeof returns the compact size needed to
-	// encode the value.
-	var leafEncoding bytes.Buffer
-
-	_ = leafEncoding.WriteByte(byte(t.LeafVersion))
-	_ = wire.WriteVarBytes(&leafEncoding, 0, t.Script)
-
-	return *chainhash.TaggedHash(chainhash.TagTapLeaf, leafEncoding.Bytes())
+	return tapLeafHash(t.LeafVersion, t.Script)
 }
 
 // TapBranch represents an internal branch in the tapscript tree. The left or
@@ -486,18 +373,6 @@ func (t TapBranch) TapHash() chainhash.Hash {
 	leftHash := t.leftNode.TapHash()
 	rightHash := t.rightNode.TapHash()
 	return tapBranchHash(leftHash[:], rightHash[:])
-}
-
-// tapBranchHash takes the raw tap hashes of the right and left nodes and
-// hashes them into a branch. See The TapBranch method for the specifics.
-func tapBranchHash(l, r []byte) chainhash.Hash {
-	if bytes.Compare(l[:], r[:]) > 0 {
-		l, r = r, l
-	}
-
-	return *chainhash.TaggedHash(
-		chainhash.TagTapBranch, l[:], r[:],
-	)
 }
 
 // TapscriptProof is a proof of inclusion that a given leaf (a script and leaf

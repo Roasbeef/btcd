@@ -7,12 +7,11 @@ package txscript
 
 import (
 	"bytes"
-	"crypto/sha256"
 	"fmt"
 	"strings"
 
-	"github.com/btcsuite/btcd/btcec/v2"
 	"github.com/btcsuite/btcd/chainhash/v2"
+	"github.com/btcsuite/btcd/txscript/v2/internal/scriptcrypto"
 	"github.com/btcsuite/btcd/wire/v2"
 )
 
@@ -660,7 +659,7 @@ func (vm *Engine) verifyWitnessProgram(witness wire.TxWitness) error {
 
 			// Ensure that the serialized pkScript at the end of
 			// the witness stack matches the witness program.
-			witnessHash := sha256.Sum256(witnessScript)
+			witnessHash := scriptcrypto.Sha256(witnessScript)
 			if !bytes.Equal(witnessHash[:], vm.witnessProgram) {
 				return scriptError(ErrWitnessProgramMismatch,
 					"witness program hash mismatch")
@@ -755,7 +754,7 @@ func (vm *Engine) verifyWitnessProgram(witness wire.TxWitness) error {
 			// First, attempt to parse the control block, if this
 			// isn't formatted properly, then we'll end execution
 			// right here.
-			controlBlock, err := ParseControlBlock(
+			controlBlock, err := parseControlBlockFields(
 				witness[len(witness)-1],
 			)
 			if err != nil {
@@ -767,8 +766,8 @@ func (vm *Engine) verifyWitnessProgram(witness wire.TxWitness) error {
 			// proves that the specified script was committed to in
 			// the merkle tree.
 			witnessScript := witness[len(witness)-2]
-			err = VerifyTaprootLeafCommitment(
-				controlBlock, vm.witnessProgram, witnessScript,
+			err = verifyTaprootLeafCommitmentFields(
+				&controlBlock, vm.witnessProgram, witnessScript,
 			)
 			if err != nil {
 				return err
@@ -778,7 +777,7 @@ func (vm *Engine) verifyWitnessProgram(witness wire.TxWitness) error {
 			// check for OP_SUCCESS only in a base tapscript leaf.
 			// Future leaves have unknown execution rules, so their bytes
 			// must remain opaque to preserve leaf-version policy below.
-			if controlBlock.LeafVersion == BaseLeafVersion &&
+			if controlBlock.leafVersion == BaseLeafVersion &&
 				ScriptHasOpSuccess(witnessScript) {
 
 				// An op success op code has been found, however if
@@ -799,11 +798,11 @@ func (vm *Engine) verifyWitnessProgram(witness wire.TxWitness) error {
 			// leaf version of the script, as if the policy flag is
 			// active, then we should only allow the base leaf
 			// version.
-			if controlBlock.LeafVersion != BaseLeafVersion {
+			if controlBlock.leafVersion != BaseLeafVersion {
 				switch {
 				case vm.hasFlag(ScriptVerifyDiscourageUpgradeableTaprootVersion):
 					errStr := fmt.Sprintf("tapscript is attempting "+
-						"to use version: %v", controlBlock.LeafVersion)
+						"to use version: %v", controlBlock.leafVersion)
 					return scriptError(
 						ErrDiscourageUpgradeableTaprootVersion, errStr,
 					)
@@ -830,9 +829,9 @@ func (vm *Engine) verifyWitnessProgram(witness wire.TxWitness) error {
 			// valid leaf version, we'll save the tapscript hash of
 			// the leaf, as we need that for signature validation
 			// later.
-			vm.taprootCtx.tapLeafHash = NewBaseTapLeaf(
-				witnessScript,
-			).TapHash()
+			vm.taprootCtx.tapLeafHash = tapLeafHash(
+				BaseLeafVersion, witnessScript,
+			)
 
 			// Otherwise, we'll now "recurse" one level deeper, and
 			// set the remaining witness (leaving off the annex and
@@ -1251,6 +1250,13 @@ func (vm *Engine) checkHashTypeEncoding(hashType SigHashType) error {
 	return nil
 }
 
+// isCompressedPubKey returns whether pubKey has the length and prefix of a
+// compressed SEC 1 public key: 33 bytes starting with 0x02 or 0x03.  It does
+// not check that the key is on the curve.  This is btcec.IsCompressedPubKey.
+func isCompressedPubKey(pubKey []byte) bool {
+	return len(pubKey) == 33 && pubKey[0]&^byte(0x1) == 0x02
+}
+
 // isStrictPubKeyEncoding returns whether or not the passed public key adheres
 // to the strict encoding requirements.
 func isStrictPubKeyEncoding(pubKey []byte) bool {
@@ -1277,7 +1283,7 @@ func isStrictPubKeyEncoding(pubKey []byte) bool {
 func (vm *Engine) checkPubKeyEncoding(pubKey []byte) error {
 	if vm.hasFlag(ScriptVerifyWitnessPubKeyType) &&
 		vm.isWitnessVersionActive(BaseSegwitWitnessVersion) &&
-		!btcec.IsCompressedPubKey(pubKey) {
+		!isCompressedPubKey(pubKey) {
 
 		str := "only compressed keys are accepted post-segwit"
 		return scriptError(ErrWitnessPubKeyType, str)

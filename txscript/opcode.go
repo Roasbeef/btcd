@@ -6,19 +6,14 @@ package txscript
 
 import (
 	"bytes"
-	"crypto/sha1"
-	"crypto/sha256"
 	"encoding/hex"
 	"errors"
 	"fmt"
-	"hash"
 	"strings"
 
-	"github.com/btcsuite/btcd/btcec/v2"
-	"github.com/btcsuite/btcd/btcec/v2/ecdsa"
 	"github.com/btcsuite/btcd/chainhash/v2"
+	"github.com/btcsuite/btcd/txscript/v2/internal/scriptcrypto"
 	"github.com/btcsuite/btcd/wire/v2"
-	"golang.org/x/crypto/ripemd160"
 )
 
 // An opcode defines the static metadata of a txscript opcode: its byte value,
@@ -1865,12 +1860,6 @@ func opcodeWithin(op *opcode, data []byte, vm *Engine) error {
 	return nil
 }
 
-// calcHash calculates the hash of hasher over buf.
-func calcHash(buf []byte, hasher hash.Hash) []byte {
-	hasher.Write(buf)
-	return hasher.Sum(nil)
-}
-
 // opcodeRipemd160 treats the top item of the data stack as raw bytes and
 // replaces it with ripemd160(data).
 //
@@ -1881,7 +1870,8 @@ func opcodeRipemd160(op *opcode, data []byte, vm *Engine) error {
 		return err
 	}
 
-	vm.dstack.PushByteArray(calcHash(buf, ripemd160.New()))
+	hash := scriptcrypto.Ripemd160(buf)
+	vm.dstack.PushByteArray(hash[:])
 	return nil
 }
 
@@ -1895,7 +1885,7 @@ func opcodeSha1(op *opcode, data []byte, vm *Engine) error {
 		return err
 	}
 
-	hash := sha1.Sum(buf)
+	hash := scriptcrypto.Sha1(buf)
 	vm.dstack.PushByteArray(hash[:])
 	return nil
 }
@@ -1910,7 +1900,7 @@ func opcodeSha256(op *opcode, data []byte, vm *Engine) error {
 		return err
 	}
 
-	hash := sha256.Sum256(buf)
+	hash := scriptcrypto.Sha256(buf)
 	vm.dstack.PushByteArray(hash[:])
 	return nil
 }
@@ -1925,8 +1915,8 @@ func opcodeHash160(op *opcode, data []byte, vm *Engine) error {
 		return err
 	}
 
-	hash := sha256.Sum256(buf)
-	vm.dstack.PushByteArray(calcHash(hash[:], ripemd160.New()))
+	hash := scriptcrypto.Hash160(buf)
+	vm.dstack.PushByteArray(hash[:])
 	return nil
 }
 
@@ -1940,7 +1930,8 @@ func opcodeHash256(op *opcode, data []byte, vm *Engine) error {
 		return err
 	}
 
-	vm.dstack.PushByteArray(chainhash.DoubleHashB(buf))
+	hash := scriptcrypto.Hash256(buf)
+	vm.dstack.PushByteArray(hash[:])
 	return nil
 }
 
@@ -2194,13 +2185,14 @@ func opcodeCheckSigAdd(op *opcode, data []byte, vm *Engine) error {
 	return nil
 }
 
-// parsedSigInfo houses a raw signature along with its parsed form and a flag
-// for whether or not it has already been parsed.  It is used to prevent parsing
-// the same signature multiple times when verifying a multisig.
+// parsedSigInfo houses a raw signature along with whether it parses and a flag
+// for whether or not it has already been parsed.  It is used to prevent
+// checking the encoding of the same signature multiple times when verifying a
+// multisig.
 type parsedSigInfo struct {
-	signature       []byte
-	parsedSignature *ecdsa.Signature
-	parsed          bool
+	signature []byte
+	parses    bool
+	parsed    bool
 }
 
 // opcodeCheckMultiSig treats the top item on the stack as an integer number of
@@ -2363,8 +2355,12 @@ func opcodeCheckMultiSig(op *opcode, data []byte, vm *Engine) error {
 		hashType := SigHashType(rawSig[len(rawSig)-1])
 		signature := rawSig[:len(rawSig)-1]
 
+		// The signature is parsed with the DER parser when the strict
+		// encoding flags are set and the BER parser otherwise.
+		strictDER := vm.hasFlag(ScriptVerifyStrictEncoding) ||
+			vm.hasFlag(ScriptVerifyDERSignatures)
+
 		// Only parse and check the signature encoding once.
-		var parsedSig *ecdsa.Signature
 		if !sigInfo.parsed {
 			if err := vm.checkHashTypeEncoding(hashType); err != nil {
 				return err
@@ -2374,27 +2370,24 @@ func opcodeCheckMultiSig(op *opcode, data []byte, vm *Engine) error {
 			}
 
 			// Parse the signature.
-			var err error
-			if vm.hasFlag(ScriptVerifyStrictEncoding) ||
-				vm.hasFlag(ScriptVerifyDERSignatures) {
-
-				parsedSig, err = ecdsa.ParseDERSignature(signature)
+			if strictDER {
+				sigInfo.parses = scriptcrypto.ECDSASignatureParsesDER(
+					signature,
+				)
 			} else {
-				parsedSig, err = ecdsa.ParseSignature(signature)
+				sigInfo.parses = scriptcrypto.ECDSASignatureParsesBER(
+					signature,
+				)
 			}
 			sigInfo.parsed = true
-			if err != nil {
+			if !sigInfo.parses {
 				continue
 			}
-			sigInfo.parsedSignature = parsedSig
 		} else {
 			// Skip to the next pubkey if the signature is invalid.
-			if sigInfo.parsedSignature == nil {
+			if !sigInfo.parses {
 				continue
 			}
-
-			// Use the already parsed signature.
-			parsedSig = sigInfo.parsedSignature
 		}
 
 		if err := vm.checkPubKeyEncoding(pubKey); err != nil {
@@ -2402,13 +2395,15 @@ func opcodeCheckMultiSig(op *opcode, data []byte, vm *Engine) error {
 		}
 
 		// Parse the pubkey.
-		parsedPubKey, err := btcec.ParsePubKey(pubKey)
-		if err != nil {
+		if !scriptcrypto.ECDSAPubKeyParses(pubKey) {
 			continue
 		}
 
 		// Generate the signature hash based on the signature hash type.
-		var hash []byte
+		var (
+			hash []byte
+			err  error
+		)
 		if vm.isWitnessVersionActive(0) {
 			var sigHashes *TxSigHashes
 			if vm.hashCache != nil {
@@ -2434,12 +2429,12 @@ func opcodeCheckMultiSig(op *opcode, data []byte, vm *Engine) error {
 			copy(sigHash[:], hash)
 
 			valid = vm.sigCache.Exists(sigHash, signature, pubKey)
-			if !valid && parsedSig.Verify(hash, parsedPubKey) {
+			if !valid && verifyECDSA(pubKey, signature, hash, strictDER) {
 				vm.sigCache.Add(sigHash, signature, pubKey)
 				valid = true
 			}
 		} else {
-			valid = parsedSig.Verify(hash, parsedPubKey)
+			valid = verifyECDSA(pubKey, signature, hash, strictDER)
 		}
 
 		if valid {
