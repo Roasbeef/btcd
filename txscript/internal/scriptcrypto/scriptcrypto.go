@@ -126,87 +126,26 @@ func ECDSAPubKeyParses(pubKey []byte) bool {
 	return err == nil
 }
 
-// ECDSASignatureParsesBER reports whether sig is accepted by the lax ("BER")
-// ECDSA signature parser, btcec/v2/ecdsa.ParseSignature, as used when neither
-// ScriptVerifyDERSignatures nor ScriptVerifyStrictEncoding is set.  sig is the
-// signature without the trailing sighash type byte.  Writing L = len(sig) and
-// all lengths as unsigned bytes, it returns true exactly when all of:
-//
-//  1. L >= 8 (no upper bound on L);
-//  2. sig[0] == 0x30;
-//  3. with sl = sig[1], the byte sum sl+2 computed modulo 256 (so sl = 254
-//     and 255 wrap to 0 and 1) is in [8, L]; only the first sl+2 bytes, T,
-//     are examined from here on and any further bytes of sig are ignored;
-//  4. T[2] == 0x02 and rLen = T[3] satisfies 1 <= rLen <= len(T)-7;
-//  5. R = T[4:4+rLen] with leading zero bytes removed is at most 32 bytes
-//     and 1 <= int(R) <= n-1;
-//  6. T[4+rLen] == 0x02 and sLen = T[5+rLen] satisfies
-//     1 <= sLen <= len(T)-(6+rLen);
-//  7. S = T[6+rLen:6+rLen+sLen] with leading zero bytes removed is at most
-//     32 bytes and 1 <= int(S) <= n-1;
-//  8. 6+rLen+sLen == len(T).
-//
-// No sign bits or padding are checked.
-func ECDSASignatureParsesBER(sig []byte) bool {
-	_, err := ecdsa.ParseSignature(sig)
-	return err == nil
-}
-
-// ECDSASignatureParsesDER reports whether sig is accepted by the strict
-// ("DER") ECDSA signature parser, btcec/v2/ecdsa.ParseDERSignature, as used
-// when ScriptVerifyDERSignatures or ScriptVerifyStrictEncoding is set.  sig is
-// the signature without the trailing sighash type byte.  It returns true
-// exactly when sig satisfies every condition of ECDSASignatureParsesBER and in
-// addition:
-//
-//   - len(sig) <= 72;
-//   - the R and S integer encodings (before leading zeros are removed) are
-//     canonical: the first byte does not have its top bit (0x80) set, and if
-//     the encoding is longer than one byte and its first byte is 0x00 then the
-//     second byte has its top bit set.
-//
-// (Trailing bytes after the sl+2 bytes are still ignored by this parser; the
-// engine's own checkSignatureEncoding rejects them first when the strict
-// flags are set.)
-func ECDSASignatureParsesDER(sig []byte) bool {
-	_, err := ecdsa.ParseDERSignature(sig)
-	return err == nil
-}
-
-// ecdsaVerify parses with the selected parser and verifies.
-func ecdsaVerify(pubKey, sig, hash []byte, der bool) bool {
+// ECDSAVerifyRS is the trusted ECDSA verification leaf.  Preconditions (the
+// callers in this package establish them): 1 <= int(r) <= n-1 and
+// 1 <= int(s) <= n-1 (ScalarInRange).  It returns true exactly when
+// ECDSAPubKeyParses(pubKey) holds and, with Q the public key point and
+// e = int(hash) mod n (hash is the 32-byte digest), the point
+// X = (e*s^-1 mod n)*G + (r*s^-1 mod n)*Q is not the point at infinity and
+// X.x mod n == int(r).  Replacing s by n-s does not change the result (X is
+// negated, X.x is unchanged), so both low and high s are accepted.
+func ECDSAVerifyRS(pubKey, hash []byte, r, s [32]byte) bool {
 	key, err := btcec.ParsePubKey(pubKey)
 	if err != nil {
 		return false
 	}
-	var signature *ecdsa.Signature
-	if der {
-		signature, err = ecdsa.ParseDERSignature(sig)
-	} else {
-		signature, err = ecdsa.ParseSignature(sig)
-	}
-	if err != nil {
+	var rs, ss btcec.ModNScalar
+	if rs.SetBytes(&r) != 0 || ss.SetBytes(&s) != 0 ||
+		rs.IsZero() || ss.IsZero() {
+
 		return false
 	}
-	return signature.Verify(hash, key)
-}
-
-// ECDSAVerifyBER reports whether sig (without sighash type byte) is a valid
-// ECDSA signature of the 32-byte digest hash under pubKey.  It returns true
-// exactly when ECDSAPubKeyParses(pubKey) and ECDSASignatureParsesBER(sig) hold
-// and, with Q the public key point, (r, s) the parsed integers and
-// e = int(hash) mod n, the point X = (e*s^-1 mod n)*G + (r*s^-1 mod n)*Q is
-// not the point at infinity and X.x mod n == r.  Both low and high S values
-// are accepted (low S is enforced by the engine, not here).
-func ECDSAVerifyBER(pubKey, sig, hash []byte) bool {
-	return ecdsaVerify(pubKey, sig, hash, false)
-}
-
-// ECDSAVerifyDER is ECDSAVerifyBER with ECDSASignatureParsesDER in place of
-// ECDSASignatureParsesBER.  On any sig both parsers accept it returns the same
-// result as ECDSAVerifyBER, because both parsers yield the same (r, s).
-func ECDSAVerifyDER(pubKey, sig, hash []byte) bool {
-	return ecdsaVerify(pubKey, sig, hash, true)
+	return ecdsa.NewSignature(&rs, &ss).Verify(hash, key)
 }
 
 // SchnorrPubKeyParse checks that pubKey is a BIP 340 x-only public key and
