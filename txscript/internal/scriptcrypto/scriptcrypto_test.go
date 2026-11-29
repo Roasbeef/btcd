@@ -649,3 +649,47 @@ func TestTaprootTweakRange(t *testing.T) {
 		}
 	}
 }
+
+// TestTaprootTweakInfinity constructs Q = P + t*G = O directly: with
+// P = d*G (even y) and t = n - d the tweaked point is infinity and must be
+// rejected with ErrTapTweakInfinity, while t = n - d +/- 1 succeed.
+func TestTaprootTweakInfinity(t *testing.T) {
+	enc := func(v *big.Int) (b [32]byte) {
+		v.FillBytes(b[:])
+		return b
+	}
+	_, gen := btcec.PrivKeyFromBytes([]byte{1})
+	xG := schnorr.SerializePubKey(gen)
+	for i := 0; i < 50; i++ {
+		priv, _ := btcec.NewPrivateKey()
+		db := priv.Key.Bytes()
+		d := new(big.Int).SetBytes(db[:])
+		if priv.PubKey().SerializeCompressed()[0] == 0x03 {
+			// lift_x picks the even-y point, i.e. (n - d)*G.
+			d.Sub(curveN, d)
+		}
+		x := schnorr.SerializePubKey(priv.PubKey())
+
+		tInf := new(big.Int).Sub(curveN, d)
+		_, _, err := taprootOutputKeyFromTweak(x, enc(tInf))
+		if err != ErrTapTweakInfinity {
+			t.Fatalf("t = n - d: err %v, want ErrTapTweakInfinity", err)
+		}
+		for _, delta := range []int64{-1, 1} {
+			tv := new(big.Int).Add(tInf, big.NewInt(delta))
+			if tv.Sign() <= 0 || tv.Cmp(curveN) >= 0 {
+				continue
+			}
+			key, _, err := taprootOutputKeyFromTweak(x, enc(tv))
+			if err != nil {
+				t.Fatalf("t = n - d %+d: %v", delta, err)
+			}
+			// (n - d + delta)*G + d*G = delta*G = +/-G, whose x
+			// coordinate is x(G).
+			if !bytes.Equal(key[:], xG) {
+				t.Fatalf("t = n - d %+d: key %x, want x(G) %x",
+					delta, key, xG)
+			}
+		}
+	}
+}

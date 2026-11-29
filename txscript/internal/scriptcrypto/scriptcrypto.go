@@ -264,6 +264,12 @@ func SchnorrVerify(pubKey, sig, hash []byte) bool {
 var ErrTapTweakOutOfRange = errors.New("taproot tweak is not below the " +
 	"secp256k1 group order")
 
+// ErrTapTweakInfinity is returned by TaprootOutputKey when the tweaked point
+// Q = P + t*G is the point at infinity.  BIP 341 (taproot_tweak_pubkey) and
+// Bitcoin Core (secp256k1_xonly_pubkey_tweak_add_check) fail in that case.
+var ErrTapTweakInfinity = errors.New("taproot tweaked output key is the " +
+	"point at infinity")
+
 // TapTweakHash returns TaggedHash("TapTweak", internalKey || merkleRoot).
 func TapTweakHash(internalKey, merkleRoot []byte) [32]byte {
 	msg := make([]byte, 0, len(internalKey)+len(merkleRoot))
@@ -280,9 +286,9 @@ func TapTweakHash(internalKey, merkleRoot []byte) [32]byte {
 // values.  Otherwise, with P = lift_x(int(internalKey)) and
 // h = TapTweakHash(internalKey, merkleRoot): if int(h) >= n it returns
 // ErrTapTweakOutOfRange (BIP 341: fail); otherwise, with t = int(h), it
-// computes Q = P + t*G and returns Q's x coordinate as 32 big-endian bytes and
-// whether Q's y coordinate is odd.  If Q is the point at infinity the result
-// is x = 32 zero bytes with yIsOdd = false (no valid output key matches it).
+// computes Q = P + t*G; if Q is the point at infinity it returns
+// ErrTapTweakInfinity (BIP 341: fail); otherwise it returns Q's x coordinate
+// as 32 big-endian bytes and whether Q's y coordinate is odd.
 func TaprootOutputKey(internalKey, merkleRoot []byte) (
 	outputKey [32]byte, yIsOdd bool, err error) {
 
@@ -295,8 +301,10 @@ func TaprootOutputKey(internalKey, merkleRoot []byte) (
 }
 
 // taprootOutputKeyFromTweak is TaprootOutputKey for a given tweak hash; the
-// range check on the tweak is made here, so it can be tested on raw 32-byte
-// values.  internalKey must satisfy SchnorrPubKeyParse.
+// range check on the tweak (ErrTapTweakOutOfRange if int(tapTweakHash) >= n)
+// and the point-at-infinity check on Q = P + t*G (ErrTapTweakInfinity) are
+// made here, so both can be tested on chosen 32-byte values.  internalKey must
+// satisfy SchnorrPubKeyParse.
 func taprootOutputKeyFromTweak(internalKey []byte, tapTweakHash [32]byte) (
 	outputKey [32]byte, yIsOdd bool, err error) {
 
@@ -320,6 +328,11 @@ func taprootOutputKeyFromTweak(internalKey []byte, tapTweakHash [32]byte) (
 	var tPoint, taprootKey btcec.JacobianPoint
 	btcec.ScalarBaseMultNonConst(&tweakScalar, &tPoint)
 	btcec.AddNonConst(&internalPoint, &tPoint, &taprootKey)
+	if (taprootKey.X.IsZero() && taprootKey.Y.IsZero()) ||
+		taprootKey.Z.IsZero() {
+
+		return outputKey, false, ErrTapTweakInfinity
+	}
 	taprootKey.ToAffine()
 
 	q := btcec.NewPublicKey(&taprootKey.X, &taprootKey.Y)
