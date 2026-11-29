@@ -4,10 +4,6 @@
 
 package txscript
 
-import (
-	"fmt"
-)
-
 const (
 	maxInt32 = 1<<31 - 1
 	minInt32 = -1 << 31
@@ -77,8 +73,7 @@ func checkMinimalDataEncoding(v []byte) error {
 		// is +-255, which encode to 0xff00 and 0xff80 respectively.
 		// (big-endian).
 		if len(v) == 1 || v[len(v)-2]&0x80 == 0 {
-			str := fmt.Sprintf("numeric value encoded as %x is "+
-				"not minimally encoded", v)
+			str := "numeric value is not minimally encoded"
 			return scriptError(ErrMinimalData, str)
 		}
 	}
@@ -199,9 +194,7 @@ func MakeScriptNum(v []byte, requireMinimal bool, scriptNumLen int) (scriptNum, 
 	// Interpreting data requires that it is not larger than
 	// the passed scriptNumLen value.
 	if len(v) > scriptNumLen {
-		str := fmt.Sprintf("numeric value encoded as %x is %d bytes "+
-			"which exceeds the max allowed of %d", v, len(v),
-			scriptNumLen)
+		str := "numeric value exceeds the max allowed encoding length"
 		return 0, scriptError(ErrNumberTooBig, str)
 	}
 

@@ -9,12 +9,28 @@ import (
 	"bytes"
 	"crypto/sha256"
 	"encoding/binary"
-	"fmt"
+	"errors"
 	"io"
 	"math"
 
 	"github.com/btcsuite/btcd/chainhash/v2"
 	"github.com/btcsuite/btcd/wire/v2"
+)
+
+// These are the non-script errors the sighash functions return.  They are
+// static values; callers on the validation path only test for non-nil.
+var (
+	// errSigHashInputIndex is returned when the input index is not an
+	// input of the transaction.
+	errSigHashInputIndex = errors.New("sighash input index out of range")
+
+	// errInvalidTaprootSigHashType is returned for a sighash type BIP 341
+	// does not define.
+	errInvalidTaprootSigHashType = errors.New("invalid taproot sighash type")
+
+	// errSigHashSingleNoOutput is returned for SIGHASH_SINGLE on an input
+	// without a corresponding output.
+	errSigHashSingleNoOutput = errors.New("invalid sighash type for input")
 )
 
 // SigHashType represents hash type bits at the end of a signature.
@@ -202,7 +218,7 @@ func calcWitnessSignatureHashRaw(subScript []byte, sigHashes *TxSigHashes,
 	//
 	// TODO(roasbeef): check needs to be lifted elsewhere?
 	if idx > len(tx.TxIn)-1 {
-		return nil, fmt.Errorf("idx %d but %d txins", idx, len(tx.TxIn))
+		return nil, errSigHashInputIndex
 	}
 
 	sigHashBytes := chainhash.DoubleHashRaw(func(w io.Writer) error {
@@ -461,13 +477,13 @@ func calcTaprootSignatureHashRaw(sigHashes *TxSigHashes, hType SigHashType,
 	// If a valid sighash type isn't passed in, then we'll exit early.
 	if !isValidTaprootSigHash(hType) {
 		// TODO(roasbeef): use actual errr here
-		return nil, fmt.Errorf("invalid taproot sighash type: %v", hType)
+		return nil, errInvalidTaprootSigHashType
 	}
 
 	// As a sanity check, ensure the passed input index for the transaction
 	// is valid.
 	if idx > len(tx.TxIn)-1 {
-		return nil, fmt.Errorf("idx %d but %d txins", idx, len(tx.TxIn))
+		return nil, errSigHashInputIndex
 	}
 
 	// We'll utilize this buffer throughout to incrementally calculate
@@ -572,7 +588,7 @@ func calcTaprootSignatureHashRaw(sigHashes *TxSigHashes, hType SigHashType,
 		// here as this is an invalid sighash type for this input.
 		if idx >= len(tx.TxOut) {
 			// TODO(roasbeef): real error here
-			return nil, fmt.Errorf("invalid sighash type for input")
+			return nil, errSigHashSingleNoOutput
 		}
 
 		// Now that we know this is a valid sighash input combination,

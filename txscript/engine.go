@@ -457,39 +457,39 @@ func checkMinimalDataPush(op *opcode, data []byte) error {
 	dataLen := len(data)
 	switch {
 	case dataLen == 0 && opcodeVal != OP_0:
-		str := fmt.Sprintf("zero length data push is encoded with opcode %s "+
-			"instead of OP_0", op.name)
+		str := "zero length data push is encoded with opcode " + op.name +
+			" instead of OP_0"
 		return scriptError(ErrMinimalData, str)
 	case dataLen == 1 && data[0] >= 1 && data[0] <= 16:
 		if opcodeVal != OP_1+data[0]-1 {
 			// Should have used OP_1 .. OP_16
-			str := fmt.Sprintf("data push of the value %d encoded with opcode "+
-				"%s instead of OP_%d", data[0], op.name, data[0])
+			str := "data push of a value from 1 to 16 encoded with opcode " +
+				op.name + " instead of OP_1 .. OP_16"
 			return scriptError(ErrMinimalData, str)
 		}
 	case dataLen == 1 && data[0] == 0x81:
 		if opcodeVal != OP_1NEGATE {
-			str := fmt.Sprintf("data push of the value -1 encoded with opcode "+
-				"%s instead of OP_1NEGATE", op.name)
+			str := "data push of the value -1 encoded with opcode " +
+				op.name + " instead of OP_1NEGATE"
 			return scriptError(ErrMinimalData, str)
 		}
 	case dataLen <= 75:
 		if int(opcodeVal) != dataLen {
 			// Should have used a direct push
-			str := fmt.Sprintf("data push of %d bytes encoded with opcode %s "+
-				"instead of OP_DATA_%d", dataLen, op.name, dataLen)
+			str := "data push of at most 75 bytes encoded with opcode " +
+				op.name + " instead of OP_DATA_<length>"
 			return scriptError(ErrMinimalData, str)
 		}
 	case dataLen <= 255:
 		if opcodeVal != OP_PUSHDATA1 {
-			str := fmt.Sprintf("data push of %d bytes encoded with opcode %s "+
-				"instead of OP_PUSHDATA1", dataLen, op.name)
+			str := "data push of 76 to 255 bytes encoded with opcode " +
+				op.name + " instead of OP_PUSHDATA1"
 			return scriptError(ErrMinimalData, str)
 		}
 	case dataLen <= 65535:
 		if opcodeVal != OP_PUSHDATA2 {
-			str := fmt.Sprintf("data push of %d bytes encoded with opcode %s "+
-				"instead of OP_PUSHDATA2", dataLen, op.name)
+			str := "data push of 256 to 65535 bytes encoded with opcode " +
+				op.name + " instead of OP_PUSHDATA2"
 			return scriptError(ErrMinimalData, str)
 		}
 	}
@@ -502,13 +502,13 @@ func checkMinimalDataPush(op *opcode, data []byte) error {
 func (vm *Engine) executeOpcode(op *opcode, data []byte) error {
 	// Disabled opcodes are fail on program counter.
 	if isOpcodeDisabled(op.value) {
-		str := fmt.Sprintf("attempt to execute disabled opcode %s", op.name)
+		str := "attempt to execute disabled opcode " + op.name
 		return scriptError(ErrDisabledOpcode, str)
 	}
 
 	// Always-illegal opcodes are fail on program counter.
 	if isOpcodeAlwaysIllegal(op.value) {
-		str := fmt.Sprintf("attempt to execute reserved opcode %s", op.name)
+		str := "attempt to execute reserved opcode " + op.name
 		return scriptError(ErrReservedOpcode, str)
 	}
 
@@ -516,14 +516,12 @@ func (vm *Engine) executeOpcode(op *opcode, data []byte) error {
 	if vm.taprootCtx == nil && op.value > OP_16 {
 		vm.numOps++
 		if vm.numOps > MaxOpsPerScript {
-			str := fmt.Sprintf("exceeded max operation limit of %d",
-				MaxOpsPerScript)
+			str := errStrMaxOps
 			return scriptError(ErrTooManyOperations, str)
 		}
 
 	} else if len(data) > MaxScriptElementSize {
-		str := fmt.Sprintf("element size %d exceeds max allowed size %d",
-			len(data), MaxScriptElementSize)
+		str := "element size exceeds max allowed size 520"
 		return scriptError(ErrElementTooBig, str)
 	}
 
@@ -570,8 +568,7 @@ func (vm *Engine) executeOpcode(op *opcode, data []byte) error {
 // execution.
 func (vm *Engine) checkValidPC() error {
 	if vm.scriptIdx >= len(vm.scripts) {
-		str := fmt.Sprintf("script index %d beyond total scripts %d",
-			vm.scriptIdx, len(vm.scripts))
+		str := "script index beyond total scripts"
 		return scriptError(ErrInvalidProgramCounter, str)
 	}
 	return nil
@@ -619,8 +616,7 @@ func (vm *Engine) verifyWitnessProgram(witness wire.TxWitness) error {
 			// The witness stack should consist of exactly two
 			// items: the signature, and the pubkey.
 			if len(witness) != 2 {
-				err := fmt.Sprintf("should have exactly two "+
-					"items in witness, instead have %v", len(witness))
+				err := "should have exactly two items in witness"
 				return scriptError(ErrWitnessProgramMismatch, err)
 			}
 
@@ -656,9 +652,7 @@ func (vm *Engine) verifyWitnessProgram(witness wire.TxWitness) error {
 			// MUST NOT exceed the max script size.
 			witnessScript := witness[len(witness)-1]
 			if len(witnessScript) > MaxScriptSize {
-				str := fmt.Sprintf("witnessScript size %d "+
-					"is larger than max allowed size %d",
-					len(witnessScript), MaxScriptSize)
+				str := "witnessScript size is larger than max allowed size 10000"
 				return scriptError(ErrScriptTooBig, str)
 			}
 
@@ -685,11 +679,7 @@ func (vm *Engine) verifyWitnessProgram(witness wire.TxWitness) error {
 			vm.SetStack(witness[:len(witness)-1])
 
 		default:
-			errStr := fmt.Sprintf("length of witness program "+
-				"must either be %v or %v bytes, instead is %v bytes",
-				payToWitnessPubKeyHashDataSize,
-				payToWitnessScriptHashDataSize,
-				len(vm.witnessProgram))
+			errStr := "length of witness program must either be 20 or 32 bytes"
 			return scriptError(ErrWitnessProgramWrongLength, errStr)
 		}
 
@@ -789,8 +779,7 @@ func (vm *Engine) verifyWitnessProgram(witness wire.TxWitness) error {
 				// the policy flag forbidding them is active, then
 				// we'll return an error.
 				if vm.hasFlag(ScriptVerifyDiscourageOpSuccess) {
-					errStr := fmt.Sprintf("script contains " +
-						"OP_SUCCESS op code")
+					errStr := "script contains OP_SUCCESS op code"
 					return scriptError(ErrDiscourageOpSuccess, errStr)
 				}
 
@@ -806,8 +795,7 @@ func (vm *Engine) verifyWitnessProgram(witness wire.TxWitness) error {
 			if controlBlock.leafVersion != BaseLeafVersion {
 				switch {
 				case vm.hasFlag(ScriptVerifyDiscourageUpgradeableTaprootVersion):
-					errStr := fmt.Sprintf("tapscript is attempting "+
-						"to use version: %v", controlBlock.leafVersion)
+					errStr := "tapscript is attempting to use a non-base leaf version"
 					return scriptError(
 						ErrDiscourageUpgradeableTaprootVersion, errStr,
 					)
@@ -857,8 +845,7 @@ func (vm *Engine) verifyWitnessProgram(witness wire.TxWitness) error {
 		}
 
 	case vm.hasFlag(ScriptVerifyDiscourageUpgradeableWitnessProgram):
-		errStr := fmt.Sprintf("new witness program versions "+
-			"invalid: %v", vm.witnessProgram)
+		errStr := "new witness program versions invalid"
 
 		return scriptError(
 			ErrDiscourageUpgradableWitnessProgram, errStr,
@@ -876,8 +863,7 @@ func (vm *Engine) verifyWitnessProgram(witness wire.TxWitness) error {
 	// enforces a limit on the max _starting_ stack size.
 	case vm.isWitnessVersionActive(TaprootWitnessVersion):
 		if vm.dstack.Depth() > MaxStackSize {
-			str := fmt.Sprintf("tapscript stack size %d > max allowed %d",
-				vm.dstack.Depth(), MaxStackSize)
+			str := "tapscript stack size > max allowed 1000"
 			return scriptError(ErrStackOverflow, str)
 		}
 
@@ -888,9 +874,7 @@ func (vm *Engine) verifyWitnessProgram(witness wire.TxWitness) error {
 		// the stack.
 		for _, witElement := range vm.GetStack() {
 			if len(witElement) > MaxScriptElementSize {
-				str := fmt.Sprintf("element size %d exceeds "+
-					"max allowed size %d", len(witElement),
-					MaxScriptElementSize)
+				str := "element size exceeds max allowed size 520"
 				return scriptError(ErrElementTooBig, str)
 			}
 		}
@@ -996,10 +980,7 @@ func (vm *Engine) CheckErrorCondition(finalScript bool) error {
 	cleanStackActive := vm.hasFlag(ScriptVerifyCleanStack) || vm.taprootCtx != nil
 	if finalScript && cleanStackActive && vm.dstack.Depth() != 1 {
 
-		str := fmt.Sprintf(
-			"stack must contain exactly one item (contains %d)",
-			vm.dstack.Depth(),
-		)
+		str := "stack must contain exactly one item"
 		return scriptError(ErrCleanStack, str)
 	} else if vm.dstack.Depth() < 1 {
 		return scriptError(ErrEmptyStack,
@@ -1040,8 +1021,7 @@ func (vm *Engine) Step() (done bool, err error) {
 			return false, err
 		}
 
-		str := fmt.Sprintf("attempt to step beyond script index %d (bytes %x)",
-			vm.scriptIdx, vm.scripts[vm.scriptIdx])
+		str := "attempt to step beyond the end of the script"
 		return true, scriptError(ErrInvalidProgramCounter, str)
 	}
 
@@ -1057,8 +1037,7 @@ func (vm *Engine) Step() (done bool, err error) {
 	// must not exceed the maximum number of stack elements allowed.
 	combinedStackSize := vm.dstack.Depth() + vm.astack.Depth()
 	if combinedStackSize > MaxStackSize {
-		str := fmt.Sprintf("combined stack size %d > max allowed %d",
-			combinedStackSize, MaxStackSize)
+		str := "combined stack size > max allowed 1000"
 		return false, scriptError(ErrStackOverflow, str)
 	}
 
@@ -1249,7 +1228,7 @@ func (vm *Engine) checkHashTypeEncoding(hashType SigHashType) error {
 
 	sigHashType := hashType & ^SigHashAnyOneCanPay
 	if sigHashType < SigHashAll || sigHashType > SigHashSingle {
-		str := fmt.Sprintf("invalid hash type 0x%x", hashType)
+		str := "invalid hash type"
 		return scriptError(ErrInvalidSigHashType, str)
 	}
 	return nil
@@ -1379,28 +1358,24 @@ func (vm *Engine) checkSignatureEncoding(sig []byte) error {
 	// The signature must adhere to the minimum and maximum allowed length.
 	sigLen := len(sig)
 	if sigLen < minSigLen {
-		str := fmt.Sprintf("malformed signature: too short: %d < %d", sigLen,
-			minSigLen)
+		str := "malformed signature: too short: < 8"
 		return scriptError(ErrSigTooShort, str)
 	}
 	if sigLen > maxSigLen {
-		str := fmt.Sprintf("malformed signature: too long: %d > %d", sigLen,
-			maxSigLen)
+		str := "malformed signature: too long: > 72"
 		return scriptError(ErrSigTooLong, str)
 	}
 
 	// The signature must start with the ASN.1 sequence identifier.
 	if sig[sequenceOffset] != asn1SequenceID {
-		str := fmt.Sprintf("malformed signature: format has wrong type: %#x",
-			sig[sequenceOffset])
+		str := "malformed signature: format has wrong type"
 		return scriptError(ErrSigInvalidSeqID, str)
 	}
 
 	// The signature must indicate the correct amount of data for all elements
 	// related to R and S.
 	if int(sig[dataLenOffset]) != sigLen-2 {
-		str := fmt.Sprintf("malformed signature: bad length: %d != %d",
-			sig[dataLenOffset], sigLen-2)
+		str := "malformed signature: bad length"
 		return scriptError(ErrSigInvalidDataLen, str)
 	}
 
@@ -1440,8 +1415,7 @@ func (vm *Engine) checkSignatureEncoding(sig []byte) error {
 
 	// R elements must be ASN.1 integers.
 	if sig[rTypeOffset] != asn1IntegerID {
-		str := fmt.Sprintf("malformed signature: R integer marker: %#x != %#x",
-			sig[rTypeOffset], asn1IntegerID)
+		str := "malformed signature: R integer marker != 0x2"
 		return scriptError(ErrSigInvalidRIntID, str)
 	}
 
@@ -1466,8 +1440,7 @@ func (vm *Engine) checkSignatureEncoding(sig []byte) error {
 
 	// S elements must be ASN.1 integers.
 	if sig[sTypeOffset] != asn1IntegerID {
-		str := fmt.Sprintf("malformed signature: S integer marker: %#x != %#x",
-			sig[sTypeOffset], asn1IntegerID)
+		str := "malformed signature: S integer marker != 0x2"
 		return scriptError(ErrSigInvalidSIntID, str)
 	}
 
@@ -1628,8 +1601,7 @@ func NewEngine(scriptPubKey []byte, tx *wire.MsgTx, txIdx int, flags ScriptFlags
 
 	// The provided transaction input index must refer to a valid input.
 	if txIdx < 0 || txIdx >= len(tx.TxIn) {
-		str := fmt.Sprintf("transaction input index %d is negative or "+
-			">= %d", txIdx, len(tx.TxIn))
+		str := "transaction input index is negative or >= number of inputs"
 		return nil, scriptError(ErrInvalidIndex, str)
 	}
 	scriptSig := tx.TxIn[txIdx].SignatureScript
@@ -1694,8 +1666,7 @@ func NewEngine(scriptPubKey []byte, tx *wire.MsgTx, txIdx int, flags ScriptFlags
 	scripts := [][]byte{scriptSig, scriptPubKey}
 	for _, scr := range scripts {
 		if len(scr) > MaxScriptSize {
-			str := fmt.Sprintf("script size %d is larger than max allowed "+
-				"size %d", len(scr), MaxScriptSize)
+			str := "script size is larger than max allowed size 10000"
 			return nil, scriptError(ErrScriptTooBig, str)
 		}
 

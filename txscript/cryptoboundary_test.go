@@ -70,6 +70,19 @@ func oldTapBranchHash(l, r []byte) chainhash.Hash {
 	return *chainhash.TaggedHash(chainhash.TagTapBranch, l[:], r[:])
 }
 
+// sameError reports whether two errors are the same outcome: both nil, both
+// script errors with the same ErrorCode (descriptions are static text since
+// the error description change and are not compared), or equal non-script
+// error values.
+func sameError(a, b error) bool {
+	ea, okA := a.(Error)
+	eb, okB := b.(Error)
+	if okA || okB {
+		return okA && okB && ea.ErrorCode == eb.ErrorCode
+	}
+	return reflect.DeepEqual(a, b)
+}
+
 // TestTaprootOutputKeyMatchesCompute checks scriptcrypto.TaprootOutputKey
 // against ComputeTaprootOutputKey (x coordinate and y parity) for random
 // internal keys and script roots.
@@ -141,14 +154,14 @@ func TestControlBlockParsingUnchanged(t *testing.T) {
 
 		want, wantErr := oldParseControlBlock(cb)
 		got, gotErr := ParseControlBlock(cb)
-		if !reflect.DeepEqual(gotErr, wantErr) {
+		if !sameError(gotErr, wantErr) {
 			t.Fatalf("len %d: err %v, want %v", l, gotErr, wantErr)
 		}
 		if !reflect.DeepEqual(got, want) {
 			t.Fatalf("len %d: control block mismatch", l)
 		}
 		fields, fieldsErr := parseControlBlockFields(cb)
-		if !reflect.DeepEqual(fieldsErr, wantErr) {
+		if !sameError(fieldsErr, wantErr) {
 			t.Fatalf("len %d: fields err %v, want %v", l, fieldsErr,
 				wantErr)
 		}
@@ -213,7 +226,7 @@ func TestLeafCommitmentUnchanged(t *testing.T) {
 		wantErr := VerifyTaprootLeafCommitment(&ctrl, program, script)
 		gotErr := verifyTaprootLeafCommitmentFields(&fields, program,
 			script)
-		if !reflect.DeepEqual(gotErr, wantErr) {
+		if !sameError(gotErr, wantErr) {
 			t.Fatalf("err %v, want %v", gotErr, wantErr)
 		}
 	}
