@@ -6,11 +6,11 @@ package txscript
 
 import (
 	"bytes"
-	"fmt"
 
 	"github.com/btcsuite/btcd/btcec/v2"
 	"github.com/btcsuite/btcd/btcec/v2/schnorr"
 	"github.com/btcsuite/btcd/chainhash/v2"
+	"github.com/btcsuite/btcd/txscript/v2/internal/scriptcrypto"
 	secp "github.com/decred/dcrd/dcrec/secp256k1/v4"
 )
 
@@ -136,66 +136,103 @@ func ParseControlBlock(ctrlBlock []byte) (*ControlBlock, error) {
 	}, nil
 }
 
+// ErrTaprootTweakOutOfRange is returned by the checked taproot tweak
+// functions when the TapTweak hash t = h_tapTweak(internalKey || merkleRoot),
+// read as a 256-bit big-endian integer, is not below the secp256k1 group
+// order.  BIP 341: "If t >= order of secp256k1, fail."
+var ErrTaprootTweakOutOfRange = scriptcrypto.ErrTapTweakOutOfRange
+
+// ErrTaprootTweakInfinity is returned by the checked taproot tweak functions
+// when the tweaked public key is the point at infinity (equivalently, the
+// tweaked private key is zero).  BIP 341 fails in that case.
+var ErrTaprootTweakInfinity = scriptcrypto.ErrTapTweakInfinity
+
+// ComputeTaprootOutputKeyChecked calculates a top-level taproot output key
+// given an internal key and tapscript merkle root, following BIP 341
+// taproot_tweak_pubkey: with P the even-y point with the internal key's x
+// coordinate and t = h_tapTweak(x(P) || merkleRoot), it returns
+// Q = P + t*G.  It fails with ErrTaprootTweakOutOfRange if t >= n and with
+// ErrTaprootTweakInfinity if Q is the point at infinity.  This is the same
+// computation (internal/scriptcrypto.TaprootOutputKey) the script engine uses
+// to check taproot commitments.
+func ComputeTaprootOutputKeyChecked(pubKey *btcec.PublicKey,
+	scriptRoot []byte) (*btcec.PublicKey, error) {
+
+	outputKey, yIsOdd, err := scriptcrypto.TaprootOutputKey(
+		schnorr.SerializePubKey(pubKey), scriptRoot,
+	)
+	if err != nil {
+		return nil, err
+	}
+
+	var compressed [btcec.PubKeyBytesLenCompressed]byte
+	compressed[0] = secp.PubKeyFormatCompressedEven
+	if yIsOdd {
+		compressed[0] = secp.PubKeyFormatCompressedOdd
+	}
+	copy(compressed[1:], outputKey[:])
+	return btcec.ParsePubKey(compressed[:])
+}
+
 // ComputeTaprootOutputKey calculates a top-level taproot output key given an
 // internal key, and tapscript merkle root. The final key is derived as:
 // taprootKey = internalKey + (h_tapTweak(internalKey || merkleRoot)*G).
+//
+// It returns ComputeTaprootOutputKeyChecked's key, or nil when that fails
+// (the tweak is not below the group order, or the result is the point at
+// infinity; neither can be reached with a real hash in practice).  It never
+// returns a key that BIP 341 does not define.
+//
+// Deprecated: use ComputeTaprootOutputKeyChecked, which reports the failure.
 func ComputeTaprootOutputKey(pubKey *btcec.PublicKey,
 	scriptRoot []byte) *btcec.PublicKey {
 
-	// This routine only operates on x-only public keys where the public
-	// key always has an even y coordinate, so we'll re-parse it as such.
-	internalKey, _ := schnorr.ParsePubKey(schnorr.SerializePubKey(pubKey))
+	key, err := ComputeTaprootOutputKeyChecked(pubKey, scriptRoot)
+	if err != nil {
+		return nil
+	}
+	return key
+}
 
-	// First, we'll compute the tap tweak hash that commits to the internal
-	// key and the merkle script root.
-	tapTweakHash := chainhash.TaggedHash(
-		chainhash.TagTapTweak, schnorr.SerializePubKey(internalKey),
-		scriptRoot,
-	)
+// ComputeTaprootKeyNoScriptChecked calculates the top-level taproot output key
+// for an output that can only be spent with the keyspend path:
+// ComputeTaprootOutputKeyChecked with an empty merkle root.
+func ComputeTaprootKeyNoScriptChecked(
+	internalKey *btcec.PublicKey) (*btcec.PublicKey, error) {
 
-	// With the tap tweak computed,  we'll need to convert the merkle root
-	// into something in the domain we can manipulate: a scalar value mod
-	// N.
-	var tweakScalar btcec.ModNScalar
-	tweakScalar.SetBytes((*[32]byte)(tapTweakHash))
+	// We'll compute a custom tap tweak hash that just commits to the key,
+	// rather than an actual root hash.
+	fakeScriptroot := []byte{}
 
-	// Next, we'll need to convert the internal key to jacobian coordinates
-	// as the routines we need only operate on this type.
-	var internalPoint btcec.JacobianPoint
-	internalKey.AsJacobian(&internalPoint)
-
-	// With our intermediate data obtained, we'll now compute:
-	//
-	// taprootKey = internalPoint + (tapTweak*G).
-	var tPoint, taprootKey btcec.JacobianPoint
-	btcec.ScalarBaseMultNonConst(&tweakScalar, &tPoint)
-	btcec.AddNonConst(&internalPoint, &tPoint, &taprootKey)
-
-	// Finally, we'll convert the key back to affine coordinates so we can
-	// return the format of public key we usually use.
-	taprootKey.ToAffine()
-
-	return btcec.NewPublicKey(&taprootKey.X, &taprootKey.Y)
+	return ComputeTaprootOutputKeyChecked(internalKey, fakeScriptroot)
 }
 
 // ComputeTaprootKeyNoScript calculates the top-level taproot output key given
 // an internal key, and a desire that the only way an output can be spent is
 // with the keyspend path. This is useful for normal wallet operations that
 // don't need any other additional spending conditions.
+//
+// It returns nil when ComputeTaprootKeyNoScriptChecked fails.
+//
+// Deprecated: use ComputeTaprootKeyNoScriptChecked, which reports the failure.
 func ComputeTaprootKeyNoScript(internalKey *btcec.PublicKey) *btcec.PublicKey {
-	// We'll compute a custom tap tweak hash that just commits to the key,
-	// rather than an actual root hash.
-	fakeScriptroot := []byte{}
-
-	return ComputeTaprootOutputKey(internalKey, fakeScriptroot)
+	key, err := ComputeTaprootKeyNoScriptChecked(internalKey)
+	if err != nil {
+		return nil
+	}
+	return key
 }
 
-// TweakTaprootPrivKey applies the same operation as ComputeTaprootOutputKey,
-// but on the private key instead. The final key is derived as: privKey +
-// h_tapTweak(internalKey || merkleRoot) % N, where N is the order of the
-// secp256k1 curve, and merkleRoot is the root hash of the tapscript tree.
-func TweakTaprootPrivKey(privKey btcec.PrivateKey,
-	scriptRoot []byte) *btcec.PrivateKey {
+// TweakTaprootPrivKeyChecked applies the same operation as
+// ComputeTaprootOutputKeyChecked, but on the private key instead (BIP 341
+// taproot_tweak_seckey): with d the private key, negated if its public key has
+// an odd y coordinate, and t = h_tapTweak(x(d*G) || merkleRoot), it returns
+// d + t mod n.  It fails with ErrTaprootTweakOutOfRange if t >= n and with
+// ErrTaprootTweakInfinity if d + t = 0 mod n (the tweaked public key is then
+// the point at infinity).  The tweak hash and its range check are the
+// internal/scriptcrypto functions the script engine uses.
+func TweakTaprootPrivKeyChecked(privKey btcec.PrivateKey,
+	scriptRoot []byte) (*btcec.PrivateKey, error) {
 
 	// If the corresponding public key has an odd y coordinate, then we'll
 	// negate the private key as specified in BIP 341.
@@ -208,22 +245,50 @@ func TweakTaprootPrivKey(privKey btcec.PrivateKey,
 	// Next, we'll compute the tap tweak hash that commits to the internal
 	// key and the merkle script root. We'll snip off the extra parity byte
 	// from the compressed serialization and use that directly.
-	schnorrKeyBytes := pubKeyBytes[1:]
-	tapTweakHash := chainhash.TaggedHash(
-		chainhash.TagTapTweak, schnorrKeyBytes, scriptRoot,
-	)
+	tapTweakHash := scriptcrypto.TapTweakHash(pubKeyBytes[1:], scriptRoot)
 
-	// Map the private key to a ModNScalar which is needed to perform
-	// operation mod the curve order.
+	return tweakPrivKeyScalar(privKeyScalar, tapTweakHash)
+}
+
+// tweakPrivKeyScalar returns d + t mod n for the (already parity-adjusted)
+// private key d and tweak hash t, failing with ErrTaprootTweakOutOfRange if
+// int(t) >= n and with ErrTaprootTweakInfinity if the sum is zero.  It is
+// factored out so both checks can be tested on chosen tweak values.
+func tweakPrivKeyScalar(d btcec.ModNScalar,
+	tapTweakHash [32]byte) (*btcec.PrivateKey, error) {
+
+	if !scriptcrypto.ScalarBelowOrder(tapTweakHash[:]) {
+		return nil, ErrTaprootTweakOutOfRange
+	}
+
+	// Map the tweak to a ModNScalar (it is below n, so this does not
+	// reduce it) and add it to the private key.
 	var tweakScalar btcec.ModNScalar
-	tweakScalar.SetBytes((*[32]byte)(tapTweakHash))
+	tweakScalar.SetBytes(&tapTweakHash)
+	privTweak := d.Add(&tweakScalar)
+	if privTweak.IsZero() {
+		return nil, ErrTaprootTweakInfinity
+	}
 
-	// Now that we have the private key in its may negated form, we'll add
-	// the script root as a tweak. As we're using a ModNScalar all
-	// operations are already normalized mod the curve order.
-	privTweak := privKeyScalar.Add(&tweakScalar)
+	return btcec.PrivKeyFromScalar(privTweak), nil
+}
 
-	return btcec.PrivKeyFromScalar(privTweak)
+// TweakTaprootPrivKey applies the same operation as ComputeTaprootOutputKey,
+// but on the private key instead. The final key is derived as: privKey +
+// h_tapTweak(internalKey || merkleRoot) % N, where N is the order of the
+// secp256k1 curve, and merkleRoot is the root hash of the tapscript tree.
+//
+// It returns nil when TweakTaprootPrivKeyChecked fails.
+//
+// Deprecated: use TweakTaprootPrivKeyChecked, which reports the failure.
+func TweakTaprootPrivKey(privKey btcec.PrivateKey,
+	scriptRoot []byte) *btcec.PrivateKey {
+
+	key, err := TweakTaprootPrivKeyChecked(privKey, scriptRoot)
+	if err != nil {
+		return nil
+	}
+	return key
 }
 
 // VerifyTaprootLeafCommitment attempts to verify a taproot commitment of the
@@ -234,43 +299,21 @@ func TweakTaprootPrivKey(privKey btcec.PrivateKey,
 func VerifyTaprootLeafCommitment(controlBlock *ControlBlock,
 	taprootWitnessProgram []byte, revealedScript []byte) error {
 
-	// First, we'll calculate the root hash from the given proof and
-	// revealed script.
-	rootHash := controlBlock.RootHash(revealedScript)
-
-	// Next, we'll construct the final commitment (creating the external or
-	// taproot output key) as a function of this commitment and the
-	// included internal key: taprootKey = internalKey + (tPoint*G).
-	taprootKey := ComputeTaprootOutputKey(
-		controlBlock.InternalKey, rootHash,
+	// This is the script engine's commitment check, on the control block's
+	// x-only internal key.  It fails with ErrTaprootMerkleProofInvalid when
+	// the derived key does not match the witness program, when the tweak is
+	// not below the group order or when the tweaked key is the point at
+	// infinity (BIP 341), and with ErrTaprootOutputKeyParityMismatch on a
+	// parity mismatch.
+	fields := controlBlockFields{
+		internalKey:     schnorr.SerializePubKey(controlBlock.InternalKey),
+		outputKeyYIsOdd: controlBlock.OutputKeyYIsOdd,
+		leafVersion:     controlBlock.LeafVersion,
+		inclusionProof:  controlBlock.InclusionProof,
+	}
+	return verifyTaprootLeafCommitmentFields(
+		&fields, taprootWitnessProgram, revealedScript,
 	)
-
-	// If we convert the taproot key to a witness program (we just need to
-	// serialize the public key), then it should exactly match the witness
-	// program passed in.
-	expectedWitnessProgram := schnorr.SerializePubKey(taprootKey)
-	if !bytes.Equal(expectedWitnessProgram, taprootWitnessProgram) {
-
-		str := fmt.Sprintf("derived witness program: %x, expected: "+
-			"%x, using tapscript_root: %x", expectedWitnessProgram,
-			taprootWitnessProgram, rootHash)
-		return scriptError(ErrTaprootMerkleProofInvalid, str)
-	}
-
-	// Finally, we'll verify that the parity of the y coordinate of the
-	// public key we've derived matches the control block.
-	derivedYIsOdd := (taprootKey.SerializeCompressed()[0] ==
-		secp.PubKeyFormatCompressedOdd)
-	if controlBlock.OutputKeyYIsOdd != derivedYIsOdd {
-		str := fmt.Sprintf("control block y is odd: %v, derived "+
-			"parity is odd: %v", controlBlock.OutputKeyYIsOdd,
-			derivedYIsOdd)
-		return scriptError(ErrTaprootOutputKeyParityMismatch, str)
-	}
-
-	// Otherwise, if we reach here, the commitment opening is valid and
-	// execution can continue.
-	return nil
 }
 
 // TapNode represents an abstract node in a tapscript merkle tree. A node is
@@ -391,15 +434,22 @@ type TapscriptProof struct {
 	InclusionProof []byte
 }
 
-// ToControlBlock maps the tapscript proof into a fully valid control block
-// that can be used as a witness item for a tapscript spend.
-func (t *TapscriptProof) ToControlBlock(internalKey *btcec.PublicKey) ControlBlock {
+// ToControlBlockChecked maps the tapscript proof into a fully valid control
+// block that can be used as a witness item for a tapscript spend.  It fails
+// when ComputeTaprootOutputKeyChecked fails for the internal key and the
+// proof's root.
+func (t *TapscriptProof) ToControlBlockChecked(
+	internalKey *btcec.PublicKey) (ControlBlock, error) {
+
 	// Compute the total level output commitment based on the populated
 	// root node.
 	rootHash := t.RootNode.TapHash()
-	taprootKey := ComputeTaprootOutputKey(
+	taprootKey, err := ComputeTaprootOutputKeyChecked(
 		internalKey, rootHash[:],
 	)
+	if err != nil {
+		return ControlBlock{}, err
+	}
 
 	// With the commitment computed we can obtain the bit that denotes if
 	// the resulting key has an odd y coordinate or not.
@@ -415,7 +465,23 @@ func (t *TapscriptProof) ToControlBlock(internalKey *btcec.PublicKey) ControlBlo
 		OutputKeyYIsOdd: outputKeyYIsOdd,
 		LeafVersion:     t.TapLeaf.LeafVersion,
 		InclusionProof:  t.InclusionProof,
+	}, nil
+}
+
+// ToControlBlock maps the tapscript proof into a fully valid control block
+// that can be used as a witness item for a tapscript spend.
+//
+// It returns the zero ControlBlock (nil InternalKey) when
+// ToControlBlockChecked fails, rather than a control block with a parity bit
+// BIP 341 does not define.
+//
+// Deprecated: use ToControlBlockChecked, which reports the failure.
+func (t *TapscriptProof) ToControlBlock(internalKey *btcec.PublicKey) ControlBlock {
+	ctrlBlock, err := t.ToControlBlockChecked(internalKey)
+	if err != nil {
+		return ControlBlock{}
 	}
+	return ctrlBlock
 }
 
 // IndexedTapScriptTree reprints a fully contracted tapscript tree. The
