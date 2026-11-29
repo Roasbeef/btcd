@@ -11,7 +11,6 @@ import (
 	"fmt"
 	"strings"
 
-	"github.com/btcsuite/btcd/chainhash/v2"
 	"github.com/btcsuite/btcd/txscript/v2/internal/scriptcrypto"
 	"github.com/btcsuite/btcd/wire/v2"
 )
@@ -2421,19 +2420,13 @@ func opcodeCheckMultiSig(op *opcode, data []byte, vm *Engine) error {
 			hash = calcSignatureHash(script, hashType, &vm.tx, vm.txIdx)
 		}
 
-		var valid bool
-		if vm.sigCache != nil {
-			var sigHash chainhash.Hash
-			copy(sigHash[:], hash)
-
-			valid = vm.sigCache.Exists(sigHash, signature, pubKey)
-			if !valid && verifyECDSA(pubKey, signature, hash, strictDER) {
-				vm.sigCache.Add(sigHash, signature, pubKey)
-				valid = true
-			}
-		} else {
-			valid = verifyECDSA(pubKey, signature, hash, strictDER)
-		}
+		valid := checkSignature(vm.sigCache, &sigCheck{
+			kind:     ecdsaSigCheckKind(strictDER),
+			pubKey:   pubKey,
+			sig:      signature,
+			cacheSig: signature,
+			sigHash:  hash,
+		})
 
 		if valid {
 			// PubKey verified, move on to the next signature.
