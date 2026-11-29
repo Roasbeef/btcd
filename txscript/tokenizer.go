@@ -6,7 +6,6 @@ package txscript
 
 import (
 	"encoding/binary"
-	"fmt"
 )
 
 // opcodeArrayRef is used to break initialization cycles.
@@ -85,8 +84,8 @@ func (t *ScriptTokenizer) Next() bool {
 	case op.length > 1:
 		script := t.script[t.offset:]
 		if len(script) < op.length {
-			str := fmt.Sprintf("opcode %s requires %d bytes, but script only "+
-				"has %d remaining", op.name, op.length, len(script))
+			str := "opcode " + op.name + " requires more bytes than the script " +
+				"has remaining"
 			t.err = scriptError(ErrMalformedPush, str)
 			return false
 		}
@@ -101,8 +100,8 @@ func (t *ScriptTokenizer) Next() bool {
 	case op.length < 0:
 		script := t.script[t.offset+1:]
 		if len(script) < -op.length {
-			str := fmt.Sprintf("opcode %s requires %d bytes, but script only "+
-				"has %d remaining", op.name, -op.length, len(script))
+			str := "opcode " + op.name + " requires more bytes than the script " +
+				"has remaining"
 			t.err = scriptError(ErrMalformedPush, str)
 			return false
 		}
@@ -120,7 +119,7 @@ func (t *ScriptTokenizer) Next() bool {
 			// In practice it should be impossible to hit this
 			// check as each op code is predefined, and only uses
 			// the specified lengths.
-			str := fmt.Sprintf("invalid opcode length %d", op.length)
+			str := "invalid opcode length"
 			t.err = scriptError(ErrMalformedPush, str)
 			return false
 		}
@@ -130,8 +129,8 @@ func (t *ScriptTokenizer) Next() bool {
 
 		// Disallow entries that do not fit script or were sign extended.
 		if dataLen > int32(len(script)) || dataLen < 0 {
-			str := fmt.Sprintf("opcode %s pushes %d bytes, but script only "+
-				"has %d remaining", op.name, dataLen, len(script))
+			str := "opcode " + op.name + " pushes more bytes than the script " +
+				"has remaining"
 			t.err = scriptError(ErrMalformedPush, str)
 			return false
 		}
@@ -195,7 +194,7 @@ func MakeScriptTokenizer(scriptVersion uint16, script []byte) ScriptTokenizer {
 	// Only version 0 scripts are currently supported.
 	var err error
 	if scriptVersion != 0 {
-		str := fmt.Sprintf("script version %d is not supported", scriptVersion)
+		str := "script version is not supported"
 		err = scriptError(ErrUnsupportedScriptVersion, str)
 
 	}

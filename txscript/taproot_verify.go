@@ -6,7 +6,6 @@ package txscript
 
 import (
 	"bytes"
-	"fmt"
 
 	"github.com/btcsuite/btcd/chainhash/v2"
 	"github.com/btcsuite/btcd/txscript/v2/internal/scriptcrypto"
@@ -103,8 +102,7 @@ func parseControlBlockFields(ctrlBlock []byte) (controlBlockFields, error) {
 	// The control block must minimally have 33 bytes for the internal
 	// public key and script leaf version.
 	case len(ctrlBlock) < ControlBlockBaseSize:
-		str := fmt.Sprintf("min size is %v bytes, control block "+
-			"is %v bytes", ControlBlockBaseSize, len(ctrlBlock))
+		str := "min size is 33 bytes, control block is smaller"
 		return controlBlockFields{}, scriptError(
 			ErrControlBlockTooSmall, str,
 		)
@@ -112,8 +110,7 @@ func parseControlBlockFields(ctrlBlock []byte) (controlBlockFields, error) {
 	// The control block can't be larger than a proof for the largest
 	// possible tapscript merkle tree with 2^128 leaves.
 	case len(ctrlBlock) > ControlBlockMaxSize:
-		str := fmt.Sprintf("max size is %v, control block is %v bytes",
-			ControlBlockMaxSize, len(ctrlBlock))
+		str := "max size is 4129, control block is larger"
 		return controlBlockFields{}, scriptError(
 			ErrControlBlockTooLarge, str,
 		)
@@ -122,8 +119,7 @@ func parseControlBlockFields(ctrlBlock []byte) (controlBlockFields, error) {
 	// remaining bytes to be a multiple of the node size, which is 32
 	// bytes.
 	case (len(ctrlBlock)-ControlBlockBaseSize)%ControlBlockNodeSize != 0:
-		str := fmt.Sprintf("control block proof is not a multiple "+
-			"of 32: %v", len(ctrlBlock)-ControlBlockBaseSize)
+		str := "control block proof is not a multiple of 32"
 		return controlBlockFields{}, scriptError(
 			ErrControlBlockInvalidLength, str,
 		)
@@ -252,18 +248,16 @@ func verifyTaprootLeafCommitmentFields(controlBlock *controlBlockFields,
 	// program passed in.
 	if !bytes.Equal(expectedWitnessProgram[:], taprootWitnessProgram) {
 
-		str := fmt.Sprintf("derived witness program: %x, expected: "+
-			"%x, using tapscript_root: %x", expectedWitnessProgram[:],
-			taprootWitnessProgram, rootHash)
+		str := "derived witness program does not match the expected " +
+			"witness program"
 		return scriptError(ErrTaprootMerkleProofInvalid, str)
 	}
 
 	// Finally, we'll verify that the parity of the y coordinate of the
 	// public key we've derived matches the control block.
 	if controlBlock.outputKeyYIsOdd != derivedYIsOdd {
-		str := fmt.Sprintf("control block y is odd: %v, derived "+
-			"parity is odd: %v", controlBlock.outputKeyYIsOdd,
-			derivedYIsOdd)
+		str := "control block y parity does not match the derived output " +
+			"key parity"
 		return scriptError(ErrTaprootOutputKeyParityMismatch, str)
 	}
 

@@ -6,7 +6,6 @@ package txscript
 
 import (
 	"errors"
-	"fmt"
 
 	"github.com/btcsuite/btcd/txscript/v2/internal/scriptcrypto"
 	"github.com/btcsuite/btcd/wire/v2"
@@ -414,7 +413,7 @@ func parseTaprootSigAndPubKey(pkBytes, rawSig []byte,
 
 	// Otherwise, this is an invalid signature, so we need to bail out.
 	default:
-		str := fmt.Sprintf("invalid sig len: %v", len(rawSig))
+		str := "invalid sig len"
 		return nil, 0, scriptError(ErrInvalidTaprootSigLen, str)
 	}
 
@@ -497,7 +496,7 @@ func (vm *Engine) checkTapscriptPubKeyEncoding(pkBytes []byte) error {
 	case len(pkBytes) != 32 &&
 		vm.hasFlag(ScriptVerifyDiscourageUpgradeablePubkeyType):
 
-		str := fmt.Sprintf("pubkey of length %v was used", len(pkBytes))
+		str := "pubkey of unknown length was used"
 		return scriptError(ErrDiscourageUpgradeablePubKeyType, str)
 	}
 

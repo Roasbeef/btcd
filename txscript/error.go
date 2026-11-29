@@ -545,6 +545,14 @@ func (e Error) Error() string {
 	return e.Description
 }
 
+// errStrMaxOps is the description of ErrTooManyOperations: the constant value
+// of fmt.Sprintf("exceeded max operation limit of %d", MaxOpsPerScript).
+//
+// Descriptions of errors raised while validating a spend are static strings
+// (or an opcode name concatenated with static text); they never carry
+// formatted runtime values.  The ErrorCode is the part callers must inspect.
+const errStrMaxOps = "exceeded max operation limit of 201"
+
 // scriptError creates an Error given a set of arguments.
 func scriptError(c ErrorCode, desc string) Error {
 	return Error{ErrorCode: c, Description: desc}

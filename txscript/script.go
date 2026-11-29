@@ -7,12 +7,17 @@ package txscript
 
 import (
 	"bytes"
-	"fmt"
+	"errors"
 	"strings"
 	"time"
 
 	"github.com/btcsuite/btcd/wire/v2"
 )
+
+// errNotWitnessProgram is returned by ExtractWitnessProgramInfo for a script
+// that is not a witness program.
+var errNotWitnessProgram = errors.New("script is not a witness program, " +
+	"unable to extract version or witness program")
 
 // Bip16Activation is the timestamp where BIP0016 is valid to use in the
 // blockchain.  To be used to determine if BIP0016 should be called for or not.
@@ -115,8 +120,7 @@ func ExtractWitnessProgramInfo(script []byte) (int, []byte, error) {
 	// extract.
 	version, program, valid := extractWitnessProgramInfo(script)
 	if !valid {
-		return 0, nil, fmt.Errorf("script is not a witness program, " +
-			"unable to extract version or witness program")
+		return 0, nil, errNotWitnessProgram
 	}
 
 	return version, program, nil

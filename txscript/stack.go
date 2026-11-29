@@ -6,7 +6,6 @@ package txscript
 
 import (
 	"encoding/hex"
-	"fmt"
 )
 
 // asBool gets the boolean value of the byte array.
@@ -106,8 +105,7 @@ func (s *stack) PopBool() (bool, error) {
 func (s *stack) PeekByteArray(idx int32) ([]byte, error) {
 	sz := int32(len(s.stk))
 	if idx < 0 || idx >= sz {
-		str := fmt.Sprintf("index %d is invalid for stack size %d", idx,
-			sz)
+		str := "index is invalid for stack size"
 		return nil, scriptError(ErrInvalidStackOperation, str)
 	}
 
@@ -146,8 +144,7 @@ func (s *stack) PeekBool(idx int32) (bool, error) {
 func (s *stack) nipN(idx int32) ([]byte, error) {
 	sz := int32(len(s.stk))
 	if idx < 0 || idx > sz-1 {
-		str := fmt.Sprintf("index %d is invalid for stack size %d", idx,
-			sz)
+		str := "index is invalid for stack size"
 		return nil, scriptError(ErrInvalidStackOperation, str)
 	}
 
@@ -195,7 +192,7 @@ func (s *stack) Tuck() error {
 // DropN(2): [... x1 x2] -> [...]
 func (s *stack) DropN(n int32) error {
 	if n < 1 {
-		str := fmt.Sprintf("attempt to drop %d items from stack", n)
+		str := "attempt to drop fewer than one item from stack"
 		return scriptError(ErrInvalidStackOperation, str)
 	}
 
@@ -215,7 +212,7 @@ func (s *stack) DropN(n int32) error {
 // DupN(2): [... x1 x2] -> [... x1 x2 x1 x2]
 func (s *stack) DupN(n int32) error {
 	if n < 1 {
-		str := fmt.Sprintf("attempt to dup %d stack items", n)
+		str := "attempt to dup fewer than one stack item"
 		return scriptError(ErrInvalidStackOperation, str)
 	}
 
@@ -238,7 +235,7 @@ func (s *stack) DupN(n int32) error {
 // RotN(2): [... x1 x2 x3 x4 x5 x6] -> [... x3 x4 x5 x6 x1 x2]
 func (s *stack) RotN(n int32) error {
 	if n < 1 {
-		str := fmt.Sprintf("attempt to rotate %d stack items", n)
+		str := "attempt to rotate fewer than one stack item"
 		return scriptError(ErrInvalidStackOperation, str)
 	}
 
@@ -263,7 +260,7 @@ func (s *stack) RotN(n int32) error {
 // SwapN(2): [... x1 x2 x3 x4] -> [... x3 x4 x1 x2]
 func (s *stack) SwapN(n int32) error {
 	if n < 1 {
-		str := fmt.Sprintf("attempt to swap %d stack items", n)
+		str := "attempt to swap fewer than one stack item"
 		return scriptError(ErrInvalidStackOperation, str)
 	}
 
@@ -287,8 +284,7 @@ func (s *stack) SwapN(n int32) error {
 // OverN(2): [... x1 x2 x3 x4] -> [... x1 x2 x3 x4 x1 x2]
 func (s *stack) OverN(n int32) error {
 	if n < 1 {
-		str := fmt.Sprintf("attempt to perform over on %d stack items",
-			n)
+		str := "attempt to perform over on fewer than one stack item"
 		return scriptError(ErrInvalidStackOperation, str)
 	}
 

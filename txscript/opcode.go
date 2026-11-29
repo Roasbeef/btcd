@@ -759,21 +759,21 @@ func disasmOpcode(buf *strings.Builder, op *opcode, data []byte, compact bool) {
 // dictate the script doesn't fail until the program counter passes over a
 // disabled opcode (even when they appear in a branch that is not executed).
 func opcodeDisabled(op *opcode, data []byte, vm *Engine) error {
-	str := fmt.Sprintf("attempt to execute disabled opcode %s", op.name)
+	str := "attempt to execute disabled opcode " + op.name
 	return scriptError(ErrDisabledOpcode, str)
 }
 
 // opcodeReserved is a common handler for all reserved opcodes.  It returns an
 // appropriate error indicating the opcode is reserved.
 func opcodeReserved(op *opcode, data []byte, vm *Engine) error {
-	str := fmt.Sprintf("attempt to execute reserved opcode %s", op.name)
+	str := "attempt to execute reserved opcode " + op.name
 	return scriptError(ErrReservedOpcode, str)
 }
 
 // opcodeInvalid is a common handler for all invalid opcodes.  It returns an
 // appropriate error indicating the opcode is invalid.
 func opcodeInvalid(op *opcode, data []byte, vm *Engine) error {
-	str := fmt.Sprintf("attempt to execute invalid opcode %s", op.name)
+	str := "attempt to execute invalid opcode " + op.name
 	return scriptError(ErrReservedOpcode, str)
 }
 
@@ -817,8 +817,7 @@ func opcodeNop(op *opcode, data []byte, vm *Engine) error {
 		OP_NOP6, OP_NOP7, OP_NOP8, OP_NOP9, OP_NOP10:
 
 		if vm.hasFlag(ScriptDiscourageUpgradableNops) {
-			str := fmt.Sprintf("%v reserved for soft-fork "+
-				"upgrades", op.name)
+			str := op.name + " reserved for soft-fork upgrades"
 			return scriptError(ErrDiscourageUpgradableNOPs, str)
 		}
 	}
@@ -861,17 +860,13 @@ func popIfBool(vm *Engine) (bool, error) {
 
 	// The top element MUST have a length of at least one.
 	if len(so) > 1 {
-		str := fmt.Sprintf("minimal if is active, top element MUST "+
-			"have a length of at least, instead length is %v",
-			len(so))
+		str := "minimal if is active, top element MUST have a length of at most 1"
 		return false, scriptError(ErrMinimalIf, str)
 	}
 
 	// Additionally, if the length is one, then the value MUST be 0x01.
 	if len(so) == 1 && so[0] != 0x01 {
-		str := fmt.Sprintf("minimal if is active, top stack item MUST "+
-			"be an empty byte array or 0x01, is instead: %v",
-			so[0])
+		str := "minimal if is active, top stack item MUST be an empty byte array or 0x01"
 		return false, scriptError(ErrMinimalIf, str)
 	}
 
@@ -952,8 +947,8 @@ func opcodeNotIf(op *opcode, data []byte, vm *Engine) error {
 // Conditional stack transformation: [... OpCondValue] -> [... !OpCondValue]
 func opcodeElse(op *opcode, data []byte, vm *Engine) error {
 	if len(vm.condStack) == 0 {
-		str := fmt.Sprintf("encountered opcode %s with no matching "+
-			"opcode to begin conditional execution", op.name)
+		str := "encountered opcode " + op.name + " with no matching " +
+			"opcode to begin conditional execution"
 		return scriptError(ErrUnbalancedConditional, str)
 	}
 
@@ -978,8 +973,8 @@ func opcodeElse(op *opcode, data []byte, vm *Engine) error {
 // Conditional stack transformation: [... OpCondValue] -> [...]
 func opcodeEndif(op *opcode, data []byte, vm *Engine) error {
 	if len(vm.condStack) == 0 {
-		str := fmt.Sprintf("encountered opcode %s with no matching "+
-			"opcode to begin conditional execution", op.name)
+		str := "encountered opcode " + op.name + " with no matching " +
+			"opcode to begin conditional execution"
 		return scriptError(ErrUnbalancedConditional, str)
 	}
 
@@ -999,7 +994,7 @@ func abstractVerify(op *opcode, vm *Engine, c ErrorCode) error {
 	}
 
 	if !verified {
-		str := fmt.Sprintf("%s failed", op.name)
+		str := op.name + " failed"
 		return scriptError(c, str)
 	}
 	return nil
@@ -1023,15 +1018,13 @@ func verifyLockTime(txLockTime, threshold, lockTime int64) error {
 	// type.
 	if !((txLockTime < threshold && lockTime < threshold) ||
 		(txLockTime >= threshold && lockTime >= threshold)) {
-		str := fmt.Sprintf("mismatched locktime types -- tx locktime "+
-			"%d, stack locktime %d", txLockTime, lockTime)
+		str := "mismatched locktime types"
 		return scriptError(ErrUnsatisfiedLockTime, str)
 	}
 
 	if lockTime > txLockTime {
-		str := fmt.Sprintf("locktime requirement not satisfied -- "+
-			"locktime is greater than the transaction locktime: "+
-			"%d > %d", lockTime, txLockTime)
+		str := "locktime requirement not satisfied -- locktime is greater " +
+			"than the transaction locktime"
 		return scriptError(ErrUnsatisfiedLockTime, str)
 	}
 
@@ -1076,7 +1069,7 @@ func opcodeCheckLockTimeVerify(op *opcode, data []byte, vm *Engine) error {
 	// arithmetic being done first, you can always use
 	// 0 OP_MAX OP_CHECKLOCKTIMEVERIFY.
 	if lockTime < 0 {
-		str := fmt.Sprintf("negative lock time: %d", lockTime)
+		str := "negative lock time"
 		return scriptError(ErrNegativeLockTime, str)
 	}
 
@@ -1150,7 +1143,7 @@ func opcodeCheckSequenceVerify(op *opcode, data []byte, vm *Engine) error {
 	// arithmetic being done first, you can always use
 	// 0 OP_MAX OP_CHECKSEQUENCEVERIFY.
 	if stackSequence < 0 {
-		str := fmt.Sprintf("negative sequence: %d", stackSequence)
+		str := "negative sequence"
 		return scriptError(ErrNegativeLockTime, str)
 	}
 
@@ -1166,8 +1159,7 @@ func opcodeCheckSequenceVerify(op *opcode, data []byte, vm *Engine) error {
 	// Transaction version numbers not high enough to trigger CSV rules must
 	// fail.
 	if uint32(vm.tx.Version) < 2 {
-		str := fmt.Sprintf("invalid transaction version: %d",
-			vm.tx.Version)
+		str := "invalid transaction version"
 		return scriptError(ErrUnsatisfiedLockTime, str)
 	}
 
@@ -1177,8 +1169,7 @@ func opcodeCheckSequenceVerify(op *opcode, data []byte, vm *Engine) error {
 	// to get around a CHECKSEQUENCEVERIFY check.
 	txSequence := int64(vm.tx.TxIn[vm.txIdx].Sequence)
 	if txSequence&int64(wire.SequenceLockTimeDisabled) != 0 {
-		str := fmt.Sprintf("transaction sequence has sequence "+
-			"locktime disabled bit set: 0x%x", txSequence)
+		str := "transaction sequence has sequence locktime disabled bit set"
 		return scriptError(ErrUnsatisfiedLockTime, str)
 	}
 
@@ -2117,7 +2108,7 @@ func opcodeCheckSigAdd(op *opcode, data []byte, vm *Engine) error {
 	// Before the soft fork, this opcode was marked as an invalid reserved
 	// op code.
 	if vm.taprootCtx == nil {
-		str := fmt.Sprintf("attempt to execute invalid opcode %s", op.name)
+		str := "attempt to execute invalid opcode " + op.name
 		return scriptError(ErrReservedOpcode, str)
 	}
 
@@ -2216,9 +2207,8 @@ type parsedSigInfo struct {
 func opcodeCheckMultiSig(op *opcode, data []byte, vm *Engine) error {
 	// If we're doing tapscript execution, then this op code is disabled.
 	if vm.taprootCtx != nil {
-		str := fmt.Sprintf("OP_CHECKMULTISIG and " +
-			"OP_CHECKMULTISIGVERIFY are disabled during " +
-			"tapscript execution")
+		str := "OP_CHECKMULTISIG and OP_CHECKMULTISIGVERIFY are disabled " +
+			"during tapscript execution"
 		return scriptError(ErrTapscriptCheckMultisig, str)
 	}
 
@@ -2229,19 +2219,16 @@ func opcodeCheckMultiSig(op *opcode, data []byte, vm *Engine) error {
 
 	numPubKeys := int(numKeys.Int32())
 	if numPubKeys < 0 {
-		str := fmt.Sprintf("number of pubkeys %d is negative",
-			numPubKeys)
+		str := "number of pubkeys is negative"
 		return scriptError(ErrInvalidPubKeyCount, str)
 	}
 	if numPubKeys > MaxPubKeysPerMultiSig {
-		str := fmt.Sprintf("too many pubkeys: %d > %d",
-			numPubKeys, MaxPubKeysPerMultiSig)
+		str := "too many pubkeys: > 20"
 		return scriptError(ErrInvalidPubKeyCount, str)
 	}
 	vm.numOps += numPubKeys
 	if vm.numOps > MaxOpsPerScript {
-		str := fmt.Sprintf("exceeded max operation limit of %d",
-			MaxOpsPerScript)
+		str := errStrMaxOps
 		return scriptError(ErrTooManyOperations, str)
 	}
 
@@ -2260,14 +2247,12 @@ func opcodeCheckMultiSig(op *opcode, data []byte, vm *Engine) error {
 	}
 	numSignatures := int(numSigs.Int32())
 	if numSignatures < 0 {
-		str := fmt.Sprintf("number of signatures %d is negative",
-			numSignatures)
+		str := "number of signatures is negative"
 		return scriptError(ErrInvalidSignatureCount, str)
 
 	}
 	if numSignatures > numPubKeys {
-		str := fmt.Sprintf("more signatures than pubkeys: %d > %d",
-			numSignatures, numPubKeys)
+		str := "more signatures than pubkeys"
 		return scriptError(ErrInvalidSignatureCount, str)
 	}
 
@@ -2294,8 +2279,7 @@ func opcodeCheckMultiSig(op *opcode, data []byte, vm *Engine) error {
 	// value which unfortunately provides a source of malleability.  Thus,
 	// there is a script flag to force an error when the value is NOT 0.
 	if vm.hasFlag(ScriptStrictMultiSig) && len(dummy) != 0 {
-		str := fmt.Sprintf("multisig dummy argument has length %d "+
-			"instead of 0", len(dummy))
+		str := "multisig dummy argument has non-zero length"
 		return scriptError(ErrSigNullDummy, str)
 	}
 
@@ -2309,8 +2293,7 @@ func opcodeCheckMultiSig(op *opcode, data []byte, vm *Engine) error {
 			var match bool
 			script, match = removeOpcodeByData(script, sigInfo.signature)
 			if vm.hasFlag(ScriptVerifyConstScriptCode) && match {
-				str := fmt.Sprintf("got match of %v in %v", sigInfo.signature,
-					script)
+				str := "got match of a signature in the script code"
 				return scriptError(ErrNonConstScriptCode, str)
 			}
 		}
