@@ -268,7 +268,7 @@ func (b *baseSigVerifier) Verify() verifyResult {
 	// Remove the signature since there is no way for a signature
 	// to sign itself. The opcode already applied script-code policy
 	// before constructing this verifier.
-	subScript, _ := removeOpcodeByData(b.subScript, b.fullSigBytes)
+	subScript, _ := removeSignature(b.subScript, b.fullSigBytes)
 
 	sigHash := calcSignatureHash(
 		subScript, b.hashType, &b.vm.tx, b.vm.txIdx,

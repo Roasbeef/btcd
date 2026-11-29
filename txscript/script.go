@@ -247,7 +247,11 @@ func isCanonicalPush(opcode byte, data []byte) bool {
 }
 
 // removeOpcodeByData returns the script minus pushes that exactly match the
-// passed data using FindAndDelete's byte-vector push encoding. This
+// passed data using FindAndDelete's byte-vector push encoding.
+//
+// NOTE: The script engine no longer uses this function; signatures are
+// removed from the script code with removeSignature (findanddelete.go), which
+// follows Bitcoin Core's FindAndDelete.  It is kept for its existing tests.  This
 // function assumes it is provided a version 0 script as any future version of
 // script should avoid this functionality since it is unnecessary due to the
 // signature scripts not being part of the witness-free transaction hash.

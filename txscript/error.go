@@ -409,7 +409,7 @@ const (
 	ErrTaprootMaxSigOps
 
 	// ErrNonConstScriptCode is returned when a signature match is found when
-	// calling removeOpcodeByData in a non-segwit script.
+	// calling removeSignature (FindAndDelete) in a non-segwit script.
 	ErrNonConstScriptCode
 
 	// ErrCodeSeparator is returned when OP_CODESEPARATOR is used in a

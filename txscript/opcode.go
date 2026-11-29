@@ -1972,7 +1972,7 @@ func opcodeCheckSig(op *opcode, data []byte, vm *Engine) error {
 	if vm.witnessProgram == nil &&
 		vm.hasFlag(ScriptVerifyConstScriptCode) {
 
-		_, match := removeOpcodeByData(vm.subScript(), fullSigBytes)
+		_, match := removeSignature(vm.subScript(), fullSigBytes)
 		if match {
 			return scriptError(ErrNonConstScriptCode, "non-const script code")
 		}
@@ -2291,7 +2291,7 @@ func opcodeCheckMultiSig(op *opcode, data []byte, vm *Engine) error {
 	if !vm.isWitnessVersionActive(0) {
 		for _, sigInfo := range signatures {
 			var match bool
-			script, match = removeOpcodeByData(script, sigInfo.signature)
+			script, match = removeSignature(script, sigInfo.signature)
 			if vm.hasFlag(ScriptVerifyConstScriptCode) && match {
 				str := "got match of a signature in the script code"
 				return scriptError(ErrNonConstScriptCode, str)
