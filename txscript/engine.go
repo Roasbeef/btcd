@@ -290,8 +290,12 @@ type Engine struct {
 	// It is nil for spends that are not witness programs (they never read
 	// it) and when no fetcher was passed.  Otherwise it has len(tx.TxIn)
 	// entries; prevOuts[txIdx] is always resolved, and every entry is
-	// resolved when no hashCache was passed, since the segwit v0 sighash
-	// midstate is then computed from all of them.
+	// resolved when no hashCache was passed, since the sighash midstate
+	// is then computed from all of them.
+	//
+	// hashCache is the cache the caller passed or, when it passed none,
+	// the one NewEngine built from prevOuts for a witness program spend
+	// whose previous outputs all resolved.
 	flags     ScriptFlags
 	tx        wire.MsgTx
 	txIdx     int
@@ -1737,12 +1741,22 @@ func NewEngine(scriptPubKey []byte, tx *wire.MsgTx, txIdx int, flags ScriptFlags
 	vm.txIdx = txIdx
 
 	// Resolve the previous outputs the engine can read.  Only witness
-	// program spends read them: segwit v0 needs all of them to compute
-	// the sighash midstate when no hashCache was passed, and taproot reads
-	// the spent output of this input for SIGHASH_ANYONECANPAY.
+	// program spends read them: the sighash midstate is computed from all
+	// of them when no hashCache was passed, and taproot reads the spent
+	// output of this input for SIGHASH_ANYONECANPAY.
+	//
+	// When no hashCache was passed, build one for this transaction and
+	// its previous outputs, so the segwit v0 and taproot signature paths
+	// read a cache built for the engine's own transaction.  The cache is
+	// built only when the fetcher resolves every input's previous output,
+	// since the midstate is computed from all of them; otherwise the
+	// engine keeps a nil hashCache as before.
 	if vm.witnessProgram != nil {
 		if hashCache == nil {
 			vm.prevOuts = fetchPrevOuts(tx, prevOutFetcher)
+			if prevOutsResolved(tx, vm.prevOuts) {
+				vm.hashCache = newTxSigHashes(tx, vm.prevOuts)
+			}
 		} else {
 			vm.prevOuts = fetchInputPrevOut(tx, txIdx, prevOutFetcher)
 		}

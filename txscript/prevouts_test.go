@@ -205,16 +205,13 @@ func TestEngineResolvesPrevOutsOnce(t *testing.T) {
 				}
 			}
 
-			// The taproot spend with a dummy signature fails
-			// (and without a hashCache would dereference nil
-			// midstate, as before); only run what the old engine
-			// could run.
-			if !bytes.Equal(pkScript, p2tr) || withHashCache {
-				before := fetcher.total
-				_ = vm.Execute()
-				if fetcher.total != before {
-					t.Fatalf("Execute called the fetcher")
-				}
+			// The taproot spend with a dummy signature fails;
+			// without a caller hashCache it reads the cache
+			// NewEngine built.
+			before := fetcher.total
+			_ = vm.Execute()
+			if fetcher.total != before {
+				t.Fatalf("Execute called the fetcher")
 			}
 		}
 	}

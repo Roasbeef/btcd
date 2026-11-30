@@ -188,6 +188,20 @@ func fetchInputPrevOut(tx *wire.MsgTx, idx int,
 	return prevOuts
 }
 
+// prevOutsResolved reports whether prevOuts resolves the previous output of
+// every input of tx: it has len(tx.TxIn) entries and none is nil.
+func prevOutsResolved(tx *wire.MsgTx, prevOuts []*wire.TxOut) bool {
+	if len(prevOuts) != len(tx.TxIn) {
+		return false
+	}
+	for _, prevOut := range prevOuts {
+		if prevOut == nil {
+			return false
+		}
+	}
+	return true
+}
+
 // calcHashInputAmounts computes a hash digest of the input amounts of all
 // inputs referenced in the passed transaction. This hash pre computation is only
 // used for validating taproot inputs.  prevOuts[i] is the output spent by
