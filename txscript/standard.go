@@ -423,39 +423,29 @@ func isWitnessScriptHashScript(script []byte) bool {
 
 // extractWitnessProgramInfo returns the version and program if the passed
 // script constitutes a valid witness program. The last return value indicates
-// whether or not the script is a valid witness program.
+// whether or not the script is a valid witness program; when it is false, the
+// version is 0 and the program nil.
+//
+// A witness program is a small integer version opcode followed by exactly one
+// canonical data push of 2 to 40 bytes.  Within the 4 to 42 bytes such a
+// script has, the only canonical push of the remaining bytes is the direct
+// push OP_DATA_<n>: OP_PUSHDATA1/2/4 of fewer than 76 bytes are not canonical,
+// and every other opcode pushes no data and so leaves bytes unread.  The
+// script is therefore a witness program exactly when its second byte is the
+// number of bytes that follow it, which is what is checked here, byte by byte.
 func extractWitnessProgramInfo(script []byte) (int, []byte, bool) {
 	// Skip parsing if we know the program is invalid based on size.
 	if len(script) < 4 || len(script) > 42 {
 		return 0, nil, false
 	}
 
-	const scriptVersion = 0
-	tokenizer := MakeScriptTokenizer(scriptVersion, script)
-
-	// The first opcode must be a small int.
-	if !tokenizer.Next() ||
-		!IsSmallInt(tokenizer.Opcode()) {
-
+	// The first opcode must be a small int, and the second a direct data
+	// push of the rest of the script.
+	if !IsSmallInt(script[0]) || int(script[1]) != len(script)-2 {
 		return 0, nil, false
 	}
-	version := AsSmallInt(tokenizer.Opcode())
 
-	// The second opcode must be a canonical data push, the length of the
-	// data push is bounded to 40 by the initial check on overall script
-	// length.
-	if !tokenizer.Next() ||
-		!isCanonicalPush(tokenizer.Opcode(), tokenizer.Data()) {
-
-		return 0, nil, false
-	}
-	program := tokenizer.Data()
-
-	// The witness program is valid if there are no more opcodes, and we
-	// terminated without a parsing error.
-	valid := tokenizer.Done() && tokenizer.Err() == nil
-
-	return version, program, valid
+	return AsSmallInt(script[0]), script[2:], true
 }
 
 // isWitnessProgramScript returns true if the passed script is a witness
