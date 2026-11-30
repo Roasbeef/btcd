@@ -1520,7 +1520,7 @@ func (vm *Engine) checkSignatureEncoding(sig []byte) error {
 
 // getStack returns the contents of stack as a byte array bottom up
 func getStack(stack *stack) [][]byte {
-	array := make([][]byte, stack.Depth())
+	array := make([][]byte, int(stack.Depth()))
 	for i := range array {
 		// PeekByteArray can't fail due to overflow, already checked
 		array[len(array)-i-1], _ = stack.PeekByteArray(int32(i))
