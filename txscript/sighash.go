@@ -463,7 +463,9 @@ func isValidTaprootSigHash(hashType SigHashType) bool {
 // If an invalid sighash type is passed in, an error is returned.
 //
 // prevOuts[idx] must be the output spent by input idx; it is only read for
-// SIGHASH_ANYONECANPAY and no other entry is read.
+// SIGHASH_ANYONECANPAY and no other entry is read.  An ErrMissingPrevOut
+// error is returned when the hash type needs sigHashes and it is nil, or
+// needs prevOuts[idx] and it is not resolved.
 func calcTaprootSignatureHashRaw(sigHashes *TxSigHashes, hType SigHashType,
 	tx *wire.MsgTx, idx int,
 	prevOuts []*wire.TxOut,
@@ -513,6 +515,10 @@ func calcTaprootSignatureHashRaw(sigHashes *TxSigHashes, hType SigHashType,
 	// If sighash isn't anyone can pay, then we'll include all the
 	// pre-computed midstate digests in the sighash.
 	if hType&SigHashAnyOneCanPay != SigHashAnyOneCanPay {
+		if sigHashes == nil {
+			str := "sighash midstate is missing"
+			return nil, scriptError(ErrMissingPrevOut, str)
+		}
 		sigMsg.Write(sigHashes.HashPrevOutsV1[:])
 		sigMsg.Write(sigHashes.HashInputAmountsV1[:])
 		sigMsg.Write(sigHashes.HashInputScriptsV1[:])
@@ -525,6 +531,10 @@ func calcTaprootSignatureHashRaw(sigHashes *TxSigHashes, hType SigHashType,
 	if hType&SigHashSingle != SigHashSingle &&
 		hType&SigHashSingle != SigHashNone {
 
+		if sigHashes == nil {
+			str := "sighash midstate is missing"
+			return nil, scriptError(ErrMissingPrevOut, str)
+		}
 		sigMsg.Write(sigHashes.HashOutputsV1[:])
 	}
 
@@ -558,6 +568,10 @@ func calcTaprootSignatureHashRaw(sigHashes *TxSigHashes, hType SigHashType,
 
 		// Next, we'll write out the previous output (amt+script) being
 		// spent itself.
+		if idx >= len(prevOuts) || prevOuts[idx] == nil {
+			str := "previous output of the signed input is unresolved"
+			return nil, scriptError(ErrMissingPrevOut, str)
+		}
 		prevOut := prevOuts[idx]
 		if err := wire.WriteTxOut(&sigMsg, 0, 0, prevOut); err != nil {
 			return nil, err

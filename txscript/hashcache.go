@@ -260,7 +260,8 @@ type TxSigHashes struct {
 }
 
 // NewTxSigHashes computes, and returns the cached sighashes of the given
-// transaction.
+// transaction.  It returns nil when inputFetcher does not resolve a previous
+// output the cached sighashes are computed from.
 func NewTxSigHashes(tx *wire.MsgTx,
 	inputFetcher PrevOutputFetcher) *TxSigHashes {
 
@@ -268,7 +269,11 @@ func NewTxSigHashes(tx *wire.MsgTx,
 }
 
 // newTxSigHashes is NewTxSigHashes over resolved previous outputs: prevOuts[i]
-// is the output spent by input i (see fetchPrevOuts).
+// is the output spent by input i (see fetchPrevOuts).  It returns nil instead
+// of reading a previous output prevOuts does not resolve: that of an input
+// that is not coinbase-shaped, or, when some input spends a taproot output,
+// that of any input.  Every caller passes either no entries or one entry per
+// input.
 func newTxSigHashes(tx *wire.MsgTx, prevOuts []*wire.TxOut) *TxSigHashes {
 	var (
 		sigHashes TxSigHashes
@@ -294,6 +299,9 @@ func newTxSigHashes(tx *wire.MsgTx, prevOuts []*wire.TxOut) *TxSigHashes {
 			continue
 		}
 
+		if i >= len(prevOuts) || prevOuts[i] == nil {
+			return nil
+		}
 		prevOut := prevOuts[i]
 
 		// If this is spending a script that looks like a taproot output,
@@ -341,6 +349,9 @@ func newTxSigHashes(tx *wire.MsgTx, prevOuts []*wire.TxOut) *TxSigHashes {
 
 	// Finally, we'll compute the taproot specific data if needed.
 	if hasV1Inputs {
+		if !prevOutsResolved(tx, prevOuts) {
+			return nil
+		}
 		sigHashes.HashInputAmountsV1 = calcHashInputAmounts(
 			tx, prevOuts,
 		)
