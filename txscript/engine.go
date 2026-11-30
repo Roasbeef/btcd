@@ -603,6 +603,22 @@ func (vm *Engine) isWitnessVersionActive(version uint) bool {
 	return vm.witnessProgram != nil && uint(vm.witnessVersion) == version
 }
 
+// canonicalDataPushScript returns the script that consists of a single
+// canonical push of data, as NewScriptBuilder().AddData(data).Script() builds
+// it.  Data of 2 to 75 bytes, which includes every witness program, is pushed
+// with the opcode OP_DATA_<length>, and the script is built directly; other
+// lengths go through the script builder.
+func canonicalDataPushScript(data []byte) ([]byte, error) {
+	dataLen := len(data)
+	if dataLen < 2 || dataLen >= OP_PUSHDATA1 {
+		return NewScriptBuilder().AddData(data).Script()
+	}
+
+	script := []byte{byte(dataLen)}
+	script = append(script, data...)
+	return script, nil
+}
+
 // IsPayToAnchorWitnessProgram returns true if the witness version and program
 // correspond to a pay-to-anchor output.
 func IsPayToAnchorWitnessProgram(witnessVersion int, witnessProgram []byte) bool {
@@ -1582,7 +1598,7 @@ func (vm *Engine) buildWitnessProgram(scriptSig, scriptPubKey []byte,
 
 		// scriptSig must be exactly one canonical push of the redeem script;
 		// otherwise we reintroduce malleability.
-		canonical, err := NewScriptBuilder().AddData(redeem).Script()
+		canonical, err := canonicalDataPushScript(redeem)
 		if err != nil || !bytes.Equal(scriptSig, canonical) {
 			errStr := "signature script for witness nested p2sh is not " +
 				"canonical"
