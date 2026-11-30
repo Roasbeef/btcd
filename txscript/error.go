@@ -425,6 +425,15 @@ const (
 	// greater than or equal to the number of outputs.
 	ErrInvalidSigHashSingleIndex
 
+	// ---------------------------------------
+	// Failures related to previous outputs.
+	// ---------------------------------------
+
+	// ErrMissingPrevOut is returned when a signature check needs a
+	// previous output, or a sighash midstate built from the previous
+	// outputs, that the engine could not resolve.
+	ErrMissingPrevOut
+
 	// numErrorCodes is the maximum error code number used in tests.  This
 	// entry MUST be the last entry in the enum.
 	numErrorCodes
@@ -514,6 +523,7 @@ var errorCodeStrings = map[ErrorCode]string{
 	ErrNonConstScriptCode:                  "ErrNonConstScriptCode",
 	ErrCodeSeparator:                       "ErrCodeSeparator",
 	ErrInvalidSigHashSingleIndex:           "ErrInvalidSigHashSingleIndex",
+	ErrMissingPrevOut:                      "ErrMissingPrevOut",
 }
 
 // String returns the ErrorCode as a human-readable name.

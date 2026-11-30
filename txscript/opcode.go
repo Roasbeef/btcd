@@ -2012,6 +2012,18 @@ func opcodeCheckSig(op *opcode, data []byte, vm *Engine) error {
 			pkBytes, fullSigBytes, vm,
 		)
 
+		// The BIP 143 sighash reads vm.hashCache or, when there is
+		// none, a cache built from the previous outputs (see
+		// verifySegwitV0).  When the verifier was built (and so will
+		// be run), return an error if that cache cannot be built.
+		if err == nil && vm.hashCache == nil &&
+			newTxSigHashes(&vm.tx, vm.prevOuts) == nil {
+
+			str := "sighash midstate needs an unresolved previous " +
+				"output"
+			return scriptError(ErrMissingPrevOut, str)
+		}
+
 	// Otherwise, this is routine tapscript execution.
 	case vm.taprootCtx != nil:
 		// Account for changes in the sig ops budget after this
@@ -2381,6 +2393,11 @@ func opcodeCheckMultiSig(op *opcode, data []byte, vm *Engine) error {
 				sigHashes = vm.hashCache
 			} else {
 				sigHashes = newTxSigHashes(&vm.tx, vm.prevOuts)
+				if sigHashes == nil {
+					str := "sighash midstate needs an " +
+						"unresolved previous output"
+					return scriptError(ErrMissingPrevOut, str)
+				}
 			}
 
 			hash, err = calcWitnessSignatureHashRaw(script, sigHashes, hashType,
