@@ -289,7 +289,7 @@ func newTxSigHashes(tx *wire.MsgTx, prevOuts []*wire.TxOut) *TxSigHashes {
 		// If this is a coinbase input, then we know that we only need
 		// the v0 midstate (though it won't be used) in this instance.
 		outpoint := txIn.PreviousOutPoint
-		if outpoint.Index == math.MaxUint32 && outpoint.Hash == zeroHash {
+		if outpoint.Index == math.MaxUint32 && bytes.Equal(outpoint.Hash[:], zeroHash[:]) {
 			hasV0Inputs = true
 			continue
 		}
