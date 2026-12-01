@@ -1130,6 +1130,13 @@ func (vm *Engine) Step() (done bool, err error) {
 
 			vm.scriptIdx++
 
+			// Check the script that left the witness program ran
+			// successfully before verifying the program, in the order
+			// of BIP 141.
+			if err := vm.CheckErrorCondition(false); err != nil {
+				return false, err
+			}
+
 			witness := vm.tx.TxIn[vm.txIdx].Witness
 			if err := vm.verifyWitnessProgram(witness); err != nil {
 				return false, err
