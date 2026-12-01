@@ -189,7 +189,7 @@ func calcSignatureHash(sigScript []byte, hashType SigHashType, tx *wire.MsgTx, i
 		if err := txCopy.SerializeNoWitness(w); err != nil {
 			return err
 		}
-		err := binary.Write(w, binary.LittleEndian, hashType)
+		err := binary.Write(w, binary.LittleEndian, uint32(hashType))
 		if err != nil {
 			return err
 		}
