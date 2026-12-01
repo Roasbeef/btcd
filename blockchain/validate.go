@@ -1111,6 +1111,37 @@ func CheckTransactionInputs(tx *btcutil.Tx, txHeight int32, utxoView *UtxoViewpo
 	return txFeeInSatoshi, nil
 }
 
+// blockScriptFlags returns the script flags a block is validated with,
+// given which script soft-forks it enforces: pay-to-script-hash (BIP0016),
+// strict DER signatures (BIP0066), CHECKLOCKTIMEVERIFY (BIP0065),
+// CHECKSEQUENCEVERIFY (CSV), the segwit package (WITNESS with the
+// NULLDUMMY rule, ScriptStrictMultiSig) and taproot.
+func blockScriptFlags(bip16, derSig, cltv, csv, segwit,
+	taproot bool) txscript.ScriptFlags {
+
+	var scriptFlags txscript.ScriptFlags
+	if bip16 {
+		scriptFlags |= txscript.ScriptBip16
+	}
+	if derSig {
+		scriptFlags |= txscript.ScriptVerifyDERSignatures
+	}
+	if cltv {
+		scriptFlags |= txscript.ScriptVerifyCheckLockTimeVerify
+	}
+	if csv {
+		scriptFlags |= txscript.ScriptVerifyCheckSequenceVerify
+	}
+	if segwit {
+		scriptFlags |= txscript.ScriptVerifyWitness
+		scriptFlags |= txscript.ScriptStrictMultiSig
+	}
+	if taproot {
+		scriptFlags |= txscript.ScriptVerifyTaproot
+	}
+	return scriptFlags
+}
+
 // checkConnectBlock performs several checks to confirm connecting the passed
 // block to the chain represented by the passed view does not violate any rules.
 // In addition, the passed view is updated to spend all of the referenced
@@ -1288,25 +1319,16 @@ func (b *BlockChain) checkConnectBlock(node *blockNode, block *btcutil.Block, vi
 		runScripts = false
 	}
 
-	// Blocks created after the BIP0016 activation time need to have the
-	// pay-to-script-hash checks enabled.
-	var scriptFlags txscript.ScriptFlags
-	if enforceBIP0016 {
-		scriptFlags |= txscript.ScriptBip16
-	}
-
 	// Enforce DER signatures for block versions 3+ once the historical
 	// activation threshold has been reached.  This is part of BIP0066.
 	blockHeader := &block.MsgBlock().Header
-	if blockHeader.Version >= 3 && node.height >= b.chainParams.BIP0066Height {
-		scriptFlags |= txscript.ScriptVerifyDERSignatures
-	}
+	enforceDERSig := blockHeader.Version >= 3 &&
+		node.height >= b.chainParams.BIP0066Height
 
 	// Enforce CHECKLOCKTIMEVERIFY for block versions 4+ once the historical
 	// activation threshold has been reached.  This is part of BIP0065.
-	if blockHeader.Version >= 4 && node.height >= b.chainParams.BIP0065Height {
-		scriptFlags |= txscript.ScriptVerifyCheckLockTimeVerify
-	}
+	enforceCLTV := blockHeader.Version >= 4 &&
+		node.height >= b.chainParams.BIP0065Height
 
 	// Enforce CHECKSEQUENCEVERIFY during all block validation checks once
 	// the soft-fork deployment is fully active.
@@ -1314,12 +1336,8 @@ func (b *BlockChain) checkConnectBlock(node *blockNode, block *btcutil.Block, vi
 	if err != nil {
 		return err
 	}
-	if csvState == ThresholdActive {
-		// If the CSV soft-fork is now active, then modify the
-		// scriptFlags to ensure that the CSV op code is properly
-		// validated during the script checks below.
-		scriptFlags |= txscript.ScriptVerifyCheckSequenceVerify
-
+	enforceCSV := csvState == ThresholdActive
+	if enforceCSV {
 		// We obtain the MTP of the *previous* block in order to
 		// determine if transactions in the current block are final.
 		medianTime := CalcPastMedianTime(node.parent)
@@ -1347,13 +1365,6 @@ func (b *BlockChain) checkConnectBlock(node *blockNode, block *btcutil.Block, vi
 		}
 	}
 
-	// Enforce the segwit soft-fork package once the soft-fork has shifted
-	// into the "active" version bits state.
-	if enforceSegWit {
-		scriptFlags |= txscript.ScriptVerifyWitness
-		scriptFlags |= txscript.ScriptStrictMultiSig
-	}
-
 	// Before we execute the main scripts, we'll also check to see if
 	// taproot is active or not.
 	taprootState, err := b.deploymentState(
@@ -1362,9 +1373,12 @@ func (b *BlockChain) checkConnectBlock(node *blockNode, block *btcutil.Block, vi
 	if err != nil {
 		return err
 	}
-	if taprootState == ThresholdActive {
-		scriptFlags |= txscript.ScriptVerifyTaproot
-	}
+
+	// The script flags follow from the activation tests above.
+	scriptFlags := blockScriptFlags(
+		enforceBIP0016, enforceDERSig, enforceCLTV, enforceCSV,
+		enforceSegWit, taprootState == ThresholdActive,
+	)
 
 	// Now that the inexpensive checks are done and have passed, verify the
 	// transactions are actually allowed to spend the coins by running the

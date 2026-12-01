@@ -13,6 +13,7 @@ import (
 	"github.com/btcsuite/btcd/btcutil/v2"
 	"github.com/btcsuite/btcd/chaincfg/v2"
 	"github.com/btcsuite/btcd/chainhash/v2"
+	"github.com/btcsuite/btcd/txscript/v2"
 	"github.com/btcsuite/btcd/wire/v2"
 )
 
@@ -484,4 +485,37 @@ var Block100000 = wire.MsgBlock{
 			LockTime: 0,
 		},
 	},
+}
+
+// TestBlockScriptFlags checks blockScriptFlags on all 64 combinations of
+// its activation tests against the flags checkConnectBlock set one test at
+// a time before it was factored out.
+func TestBlockScriptFlags(t *testing.T) {
+	for bits := 0; bits < 64; bits++ {
+		on := func(i int) bool { return bits&(1<<i) != 0 }
+		var want txscript.ScriptFlags
+		if on(0) {
+			want |= txscript.ScriptBip16
+		}
+		if on(1) {
+			want |= txscript.ScriptVerifyDERSignatures
+		}
+		if on(2) {
+			want |= txscript.ScriptVerifyCheckLockTimeVerify
+		}
+		if on(3) {
+			want |= txscript.ScriptVerifyCheckSequenceVerify
+		}
+		if on(4) {
+			want |= txscript.ScriptVerifyWitness
+			want |= txscript.ScriptStrictMultiSig
+		}
+		if on(5) {
+			want |= txscript.ScriptVerifyTaproot
+		}
+		got := blockScriptFlags(on(0), on(1), on(2), on(3), on(4), on(5))
+		if got != want {
+			t.Fatalf("tests %06b: got %x, want %x", bits, got, want)
+		}
+	}
 }
