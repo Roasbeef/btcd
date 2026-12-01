@@ -44,14 +44,9 @@ func DoubleHashRaw(serialize func(w io.Writer) error) Hash {
 	h := sha256.New()
 	_ = serialize(h)
 
-	// This buf is here because Sum() will append the result to the passed
-	// in byte slice.  Pre-allocating here saves an allocation on the second
-	// hash as we can reuse it.  This allocation also does not escape to the
-	// heap, saving an allocation.
-	buf := make([]byte, 0, HashSize)
-	first := h.Sum(buf)
-	h.Reset()
-	h.Write(first)
-	res := h.Sum(buf)
-	return *(*Hash)(res)
+	// The second hash is over the 32 bytes of the first, so it is computed
+	// with Sum256, which returns the digest as an array.  This avoids
+	// converting a byte slice to an array pointer.
+	first := h.Sum(nil)
+	return Hash(sha256.Sum256(first))
 }

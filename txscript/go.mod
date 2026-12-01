@@ -21,3 +21,5 @@ require (
 	github.com/decred/dcrd/dcrec/secp256k1/v4 v4.4.1
 	golang.org/x/sys v0.48.0 // indirect
 )
+
+replace github.com/btcsuite/btcd/chainhash/v2 => ../chainhash
