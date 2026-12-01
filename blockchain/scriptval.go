@@ -47,6 +47,74 @@ func (v *txValidator) sendResult(result error) {
 	}
 }
 
+// missingInputError returns the rule error for a work item whose referenced
+// output is not in the utxo view.
+func missingInputError(txVI *txValidateItem) RuleError {
+	str := fmt.Sprintf("unable to find unspent "+
+		"output %v referenced from "+
+		"transaction %s:%d",
+		txVI.txIn.PreviousOutPoint, txVI.tx.Hash(),
+		txVI.txInIndex)
+	return ruleError(ErrMissingTxOut, str)
+}
+
+// inputScriptError returns the rule error with code c for a work item whose
+// script pair failed to parse (ErrScriptMalformed) or to validate
+// (ErrScriptValidation) with the engine error err.
+func inputScriptError(c ErrorCode, what string, txVI *txValidateItem,
+	pkScript []byte, err error) RuleError {
+
+	txIn := txVI.txIn
+	str := fmt.Sprintf("failed to %s input "+
+		"%s:%d which references output %v - "+
+		"%v (input witness %x, input script "+
+		"bytes %x, prev output script bytes %x)",
+		what, txVI.tx.Hash(), txVI.txInIndex,
+		txIn.PreviousOutPoint, err, txIn.Witness,
+		txIn.SignatureScript, pkScript)
+	return ruleError(c, str)
+}
+
+// validateInput validates the script pair of one work item: it looks up the
+// output the input spends in utxoView, creates a script engine for the
+// input's signature script and witness against that output's public key
+// script and amount, and executes it.  It returns nil when the scripts
+// validate, and otherwise the rule error the validator reports for the
+// item.  It runs sequentially and reads utxoView, txVI and the transaction
+// without modifying them.
+func validateInput(txVI *txValidateItem, utxoView *UtxoViewpoint,
+	flags txscript.ScriptFlags, sigCache *txscript.SigCache) error {
+
+	// Ensure the referenced input utxo is available.
+	utxo := utxoView.LookupEntry(txVI.txIn.PreviousOutPoint)
+	if utxo == nil {
+		return missingInputError(txVI)
+	}
+
+	// Create a new script engine for the script pair.
+	pkScript := utxo.PkScript()
+	inputAmount := utxo.Amount()
+	vm, err := txscript.NewEngine(
+		pkScript, txVI.tx.MsgTx(), txVI.txInIndex, flags, sigCache,
+		txVI.sigHashes, inputAmount, utxoView,
+	)
+	if err != nil {
+		return inputScriptError(
+			ErrScriptMalformed, "parse", txVI, pkScript, err,
+		)
+	}
+
+	// Execute the script pair.
+	if err := vm.Execute(); err != nil {
+		return inputScriptError(
+			ErrScriptValidation, "validate", txVI, pkScript, err,
+		)
+	}
+
+	// Validation succeeded.
+	return nil
+}
+
 // validateHandler consumes items to validate from the internal validate channel
 // and returns the result of the validation on the internal result channel. It
 // must be run as a goroutine.
@@ -55,59 +123,11 @@ out:
 	for {
 		select {
 		case txVI := <-v.validateChan:
-			// Ensure the referenced input utxo is available.
-			txIn := txVI.txIn
-			utxo := v.utxoView.LookupEntry(txIn.PreviousOutPoint)
-			if utxo == nil {
-				str := fmt.Sprintf("unable to find unspent "+
-					"output %v referenced from "+
-					"transaction %s:%d",
-					txIn.PreviousOutPoint, txVI.tx.Hash(),
-					txVI.txInIndex)
-				err := ruleError(ErrMissingTxOut, str)
-				v.sendResult(err)
-				break out
-			}
-
-			// Create a new script engine for the script pair.
-			sigScript := txIn.SignatureScript
-			witness := txIn.Witness
-			pkScript := utxo.PkScript()
-			inputAmount := utxo.Amount()
-			vm, err := txscript.NewEngine(
-				pkScript, txVI.tx.MsgTx(), txVI.txInIndex,
-				v.flags, v.sigCache, txVI.sigHashes,
-				inputAmount, v.utxoView,
-			)
+			err := validateInput(txVI, v.utxoView, v.flags, v.sigCache)
+			v.sendResult(err)
 			if err != nil {
-				str := fmt.Sprintf("failed to parse input "+
-					"%s:%d which references output %v - "+
-					"%v (input witness %x, input script "+
-					"bytes %x, prev output script bytes %x)",
-					txVI.tx.Hash(), txVI.txInIndex,
-					txIn.PreviousOutPoint, err, witness,
-					sigScript, pkScript)
-				err := ruleError(ErrScriptMalformed, str)
-				v.sendResult(err)
 				break out
 			}
-
-			// Execute the script pair.
-			if err := vm.Execute(); err != nil {
-				str := fmt.Sprintf("failed to validate input "+
-					"%s:%d which references output %v - "+
-					"%v (input witness %x, input script "+
-					"bytes %x, prev output script bytes %x)",
-					txVI.tx.Hash(), txVI.txInIndex,
-					txIn.PreviousOutPoint, err, witness,
-					sigScript, pkScript)
-				err := ruleError(ErrScriptValidation, str)
-				v.sendResult(err)
-				break out
-			}
-
-			// Validation succeeded.
-			v.sendResult(nil)
 
 		case <-v.quitChan:
 			break out
