@@ -1113,46 +1113,65 @@ func CheckTransactionInputs(tx *btcutil.Tx, txHeight int32, utxoView *UtxoViewpo
 	return txFeeInSatoshi, nil
 }
 
+// blockScriptFlags returns the script flags a block is validated with,
+// given which script soft-forks it enforces: pay-to-script-hash (BIP0016),
+// strict DER signatures (BIP0066), CHECKLOCKTIMEVERIFY (BIP0065),
+// CHECKSEQUENCEVERIFY (CSV), the segwit package (WITNESS with the
+// NULLDUMMY rule, ScriptStrictMultiSig) and taproot.
+func blockScriptFlags(bip16, derSig, cltv, csv, segwit,
+	taproot bool) txscript.ScriptFlags {
+
+	var scriptFlags txscript.ScriptFlags
+	if bip16 {
+		scriptFlags |= txscript.ScriptBip16
+	}
+	if derSig {
+		scriptFlags |= txscript.ScriptVerifyDERSignatures
+	}
+	if cltv {
+		scriptFlags |= txscript.ScriptVerifyCheckLockTimeVerify
+	}
+	if csv {
+		scriptFlags |= txscript.ScriptVerifyCheckSequenceVerify
+	}
+	if segwit {
+		scriptFlags |= txscript.ScriptVerifyWitness
+		scriptFlags |= txscript.ScriptStrictMultiSig
+	}
+	if taproot {
+		scriptFlags |= txscript.ScriptVerifyTaproot
+	}
+	return scriptFlags
+}
+
 // blockScriptFlags returns the script rules active for node's block. The same
 // rules are used for new blocks and stored-chain checks.
 func (b *BlockChain) blockScriptFlags(node *blockNode) (txscript.ScriptFlags, error) {
-	var flags txscript.ScriptFlags
-	if node.timestamp >= txscript.Bip16Activation.Unix() {
-		flags |= txscript.ScriptBip16
-	}
-
-	if node.version >= 3 && node.height >= b.chainParams.BIP0066Height {
-		flags |= txscript.ScriptVerifyDERSignatures
-	}
-	if node.version >= 4 && node.height >= b.chainParams.BIP0065Height {
-		flags |= txscript.ScriptVerifyCheckLockTimeVerify
-	}
+	enforceBIP0016 := node.timestamp >= txscript.Bip16Activation.Unix()
+	enforceDERSig := node.version >= 3 &&
+		node.height >= b.chainParams.BIP0066Height
+	enforceCLTV := node.version >= 4 &&
+		node.height >= b.chainParams.BIP0065Height
 
 	csvState, err := b.deploymentState(node.parent, chaincfg.DeploymentCSV)
 	if err != nil {
 		return 0, err
 	}
-	if csvState == ThresholdActive {
-		flags |= txscript.ScriptVerifyCheckSequenceVerify
-	}
-
 	segwitState, err := b.deploymentState(node.parent, chaincfg.DeploymentSegwit)
 	if err != nil {
 		return 0, err
 	}
-	if segwitState == ThresholdActive {
-		flags |= txscript.ScriptVerifyWitness | txscript.ScriptStrictMultiSig
-	}
-
 	taprootState, err := b.deploymentState(node.parent, chaincfg.DeploymentTaproot)
 	if err != nil {
 		return 0, err
 	}
-	if taprootState == ThresholdActive {
-		flags |= txscript.ScriptVerifyTaproot
-	}
 
-	return flags, nil
+	// The script flags follow from the activation tests above.
+	return blockScriptFlags(
+		enforceBIP0016, enforceDERSig, enforceCLTV,
+		csvState == ThresholdActive, segwitState == ThresholdActive,
+		taprootState == ThresholdActive,
+	), nil
 }
 
 // checkConnectBlock performs several checks to confirm connecting the passed
