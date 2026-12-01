@@ -115,6 +115,60 @@ func validateInput(txVI *txValidateItem, utxoView *UtxoViewpoint,
 	return nil
 }
 
+// txValidateItems returns the work items for the inputs of tx, in input
+// order, each with the sighash midstate sigHashes.  Inputs whose previous
+// outpoint index is math.MaxUint32 (coinbase inputs) get no item.
+func txValidateItems(tx *btcutil.Tx,
+	sigHashes *txscript.TxSigHashes) []*txValidateItem {
+
+	txIns := tx.MsgTx().TxIn
+	txValItems := make([]*txValidateItem, 0, len(txIns))
+	for txInIdx, txIn := range txIns {
+		// Skip coinbases.
+		if txIn.PreviousOutPoint.Index == math.MaxUint32 {
+			continue
+		}
+
+		txVI := &txValidateItem{
+			txInIndex: txInIdx,
+			txIn:      txIn,
+			tx:        tx,
+			sigHashes: sigHashes,
+		}
+		txValItems = append(txValItems, txVI)
+	}
+
+	return txValItems
+}
+
+// validateItems validates the work items in order with validateInput and
+// returns the first error, or nil when every item validates.  It is the
+// sequential form of txValidator.Validate, which runs validateInput on the
+// same items from several goroutines and returns nil exactly when every
+// item validates.
+func validateItems(items []*txValidateItem, utxoView *UtxoViewpoint,
+	flags txscript.ScriptFlags, sigCache *txscript.SigCache) error {
+
+	for _, txVI := range items {
+		err := validateInput(txVI, utxoView, flags, sigCache)
+		if err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// validateTxInputs validates the scripts of every input of tx that
+// txValidateItems gives an item, in input order, sequentially.
+func validateTxInputs(tx *btcutil.Tx, sigHashes *txscript.TxSigHashes,
+	utxoView *UtxoViewpoint, flags txscript.ScriptFlags,
+	sigCache *txscript.SigCache) error {
+
+	return validateItems(
+		txValidateItems(tx, sigHashes), utxoView, flags, sigCache,
+	)
+}
+
 // validateHandler consumes items to validate from the internal validate channel
 // and returns the result of the validation on the internal result channel. It
 // must be run as a goroutine.
@@ -238,22 +292,7 @@ func ValidateTransactionScripts(tx *btcutil.Tx, utxoView *UtxoViewpoint,
 
 	// Collect all of the transaction inputs and required information for
 	// validation.
-	txIns := tx.MsgTx().TxIn
-	txValItems := make([]*txValidateItem, 0, len(txIns))
-	for txInIdx, txIn := range txIns {
-		// Skip coinbases.
-		if txIn.PreviousOutPoint.Index == math.MaxUint32 {
-			continue
-		}
-
-		txVI := &txValidateItem{
-			txInIndex: txInIdx,
-			txIn:      txIn,
-			tx:        tx,
-			sigHashes: cachedHashes,
-		}
-		txValItems = append(txValItems, txVI)
-	}
+	txValItems := txValidateItems(tx, cachedHashes)
 
 	// Validate all of the inputs.
 	validator := newTxValidator(utxoView, flags, sigCache, hashCache)
@@ -302,20 +341,9 @@ func checkBlockScripts(block *btcutil.Block, utxoView *UtxoViewpoint,
 			}
 		}
 
-		for txInIdx, txIn := range tx.MsgTx().TxIn {
-			// Skip coinbases.
-			if txIn.PreviousOutPoint.Index == math.MaxUint32 {
-				continue
-			}
-
-			txVI := &txValidateItem{
-				txInIndex: txInIdx,
-				txIn:      txIn,
-				tx:        tx,
-				sigHashes: cachedHashes,
-			}
-			txValItems = append(txValItems, txVI)
-		}
+		txValItems = append(
+			txValItems, txValidateItems(tx, cachedHashes)...,
+		)
 	}
 
 	// Validate all of the inputs.
