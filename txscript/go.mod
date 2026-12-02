@@ -23,3 +23,5 @@ require (
 )
 
 replace github.com/btcsuite/btcd/chainhash/v2 => ../chainhash
+
+replace github.com/decred/dcrd/dcrec/secp256k1/v4 => github.com/roasbeef/dcrd/dcrec/secp256k1/v4 v4.0.0-20261202081654-af55f957610f
