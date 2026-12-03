@@ -22,8 +22,8 @@ github.com/decred/dcrd/dcrec/secp256k1/v4 v4.4.1 h1:5RVFMOWjMyRy8cARdy79nAmgYw3h
 github.com/decred/dcrd/dcrec/secp256k1/v4 v4.4.1/go.mod h1:ZXNYxsqcloTdSy/rNShjYzMhyjf0LaoftYK0p+A3h40=
 github.com/kcalvinalvin/anet v0.0.0-20251112173137-d8ddc1f6dbee h1:FPP9HDkBbPyniu+u7FHZg+kKFX1WW0gxOGteJ0h3AJk=
 github.com/kcalvinalvin/anet v0.0.0-20251112173137-d8ddc1f6dbee/go.mod h1:N6sz6HwJAenJ6d+/xmSl0ikfV05ZrVGmjt1ryy/WOtE=
-github.com/roasbeef/dcrd/dcrec/secp256k1/v4 v4.0.0-20261202093919-8d142b5d6f72 h1:Xn8/YzEQIZaZGe/LGIbegvtaZnOnCiDaDLZZhcfPr/Q=
-github.com/roasbeef/dcrd/dcrec/secp256k1/v4 v4.0.0-20261202093919-8d142b5d6f72/go.mod h1:ZXNYxsqcloTdSy/rNShjYzMhyjf0LaoftYK0p+A3h40=
+github.com/roasbeef/dcrd/dcrec/secp256k1/v4 v4.0.0-20261203000656-0331d2c0bbe5 h1:0eEWxCD+wWYr58koEX7dYWdfD7vfvm0u0NGiwhx2kRU=
+github.com/roasbeef/dcrd/dcrec/secp256k1/v4 v4.0.0-20261203000656-0331d2c0bbe5/go.mod h1:ZXNYxsqcloTdSy/rNShjYzMhyjf0LaoftYK0p+A3h40=
 github.com/stretchr/testify v1.12.1 h1:EuwCh5fleGS7H32xRwO3wRGT7DxrDhLAT6FF8MpWDWE=
 github.com/stretchr/testify v1.12.1/go.mod h1:MDEgiDPPsNp5cuIrHPPCyornHKgEVbtFUmoNlxoYthg=
 go.yaml.in/yaml/v3 v3.0.5 h1:N6y/pJk8buWs9NY5ERU2HSMfm+IuD/OtfdAnq6kESPw=

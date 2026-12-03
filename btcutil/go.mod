@@ -26,4 +26,4 @@ require (
 	gopkg.in/yaml.v3 v3.0.1 // indirect
 )
 
-replace github.com/decred/dcrd/dcrec/secp256k1/v4 => github.com/roasbeef/dcrd/dcrec/secp256k1/v4 v4.0.0-20261202093919-8d142b5d6f72
+replace github.com/decred/dcrd/dcrec/secp256k1/v4 => github.com/roasbeef/dcrd/dcrec/secp256k1/v4 v4.0.0-20261203000656-0331d2c0bbe5
