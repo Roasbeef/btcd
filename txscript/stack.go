@@ -156,8 +156,18 @@ func (s *stack) nipN(idx int32) ([]byte, error) {
 	n := len(s.stk)
 	i := int(idx)
 	so := s.stk[n-i-1]
-	// Shift the items above the removed one within the existing stack.
-	s.stk = append(s.stk[:n-i-1], s.stk[n-i:]...)
+	if i == 0 {
+		s.stk = s.stk[:n-1]
+	} else if i == n-1 {
+		// Shift in place so the backing array (and its preallocated
+		// capacity) is kept.  Nothing else references the array.
+		copy(s.stk, s.stk[1:])
+		s.stk = s.stk[:n-1]
+	} else {
+		s1 := s.stk[n-i : n]
+		s.stk = s.stk[:n-i-1]
+		s.stk = append(s.stk, s1...)
+	}
 	return so, nil
 }
 
