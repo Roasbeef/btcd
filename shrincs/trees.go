@@ -114,7 +114,7 @@ func unbalancedNodes(pkSeed *node, ls *leafSecret, partDepth uint8,
 		spine[k] = t.h2(&adrs, &spine[k+1], &leaves[k])
 	}
 
-	return leaves[:partDepth], spine
+	return leaves[:int(partDepth)], spine
 }
 
 // fxmssAuthPath appends the authentication path of leaf to sig, computing
