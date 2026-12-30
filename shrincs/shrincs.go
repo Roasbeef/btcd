@@ -133,7 +133,9 @@ func generateKey(seed []byte, tree Tree, mode Mode,
 		if err != nil {
 			return nil, err
 		}
-		sk.pub.sfRoot = c.root
+		// Copy through a local so Goose can translate the array copy.
+		root := c.root
+		sk.pub.sfRoot = root
 		sk.cache = c
 	} else {
 		t := newHasher(&sk.pub.pkSeed)

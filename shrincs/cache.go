@@ -199,7 +199,9 @@ func newBalancedCache(pkSeed *node, ls *leafSecret, index uint64, depth,
 			pkSeed, ls, index<<split|uint64(j), depth+split,
 			depth+levels,
 		)
-		roots[j] = rows[0][0]
+		// Copy through a local so Goose can translate the array copy.
+		root := rows[0][0]
+		roots[j] = root
 		if j == 0 {
 			first = rows
 		}
