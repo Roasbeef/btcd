@@ -141,7 +141,7 @@ func fxmssSubtree(pkSeed *node, ls *leafSecret, rootIndex uint64, rootDepth,
 	leafDepth uint8) [][]node {
 
 	levels := leafDepth - rootDepth
-	rows := make([][]node, levels+1)
+	rows := make([][]node, int(levels+1))
 
 	leafHeight := FXMSSHeight - leafDepth
 	first := rootIndex << levels
@@ -199,7 +199,9 @@ func newBalancedCache(pkSeed *node, ls *leafSecret, index uint64, depth,
 			pkSeed, ls, index<<split|uint64(j), depth+split,
 			depth+levels,
 		)
-		roots[j] = rows[0][0]
+		// Copy through a local so Goose can translate the array copy.
+		root := rows[0][0]
+		roots[j] = root
 		if j == 0 {
 			first = rows
 		}
@@ -211,7 +213,7 @@ func newBalancedCache(pkSeed *node, ls *leafSecret, index uint64, depth,
 		levels:    levels,
 		split:     split,
 		bottom:    bottom,
-		top:       make([][]node, split+1),
+		top:       make([][]node, int(split+1)),
 		sub:       first,
 	}
 	c.top[split] = roots
